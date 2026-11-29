@@ -15,7 +15,6 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 
 import 'animation/svg_path_data.dart' show parseSvgPathData;
@@ -372,6 +371,12 @@ class RustXvgPictureCache {
       }
     }
     _reportParseMiss(stopwatch);
+    // A synchronous render can publish while this task awaits. / 此任务等待期间，同步渲染可能已写入缓存。
+    final hit = _touch(key);
+    if (hit != null) {
+      info.picture.dispose();
+      return hit;
+    }
     _store(key, info);
     return info;
   }

@@ -10,9 +10,11 @@ pub(crate) trait MergePaths {
 }
 
 impl MergePaths for () {
+    /// Ignores draw boundaries when merging is disabled. / 关闭合并时无需处理绘制边界。
     #[inline(always)]
     fn end_run(&mut self) {}
 
+    /// Leaves the incoming path as a separate draw. / 将当前路径保留为独立绘制。
     #[inline(always)]
     fn append(&mut self, _out: &mut [SvgPath], _path: &mut SvgPath) -> bool {
         false

@@ -640,11 +640,13 @@ fn parse_svg_document(
     } else {
         usvg::Tree::from_xmltree(doc, usvg_options()).map_err(|e| e.to_string())?
     };
-    let mut scene = try_scene_from_tree(&tree, allow_path_merge)?;
-    if observes_attributes {
-        (scene.width, scene.height) = (DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT);
-    }
-    Ok(scene)
+    let viewport = if observes_attributes {
+        usvg::Size::from_wh(DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT)
+            .expect("default SVG viewport is positive")
+    } else {
+        tree.size()
+    };
+    try_scene_from_tree(&tree, viewport, allow_path_merge)
 }
 
 /// Default standalone object viewport in CSS pixels. / 独立 SVG 默认固有视口（CSS 像素）。
@@ -1817,22 +1819,30 @@ fn usvg_options() -> &'static usvg::Options<'static> {
 #[flutter_rust_bridge::frb(ignore)]
 #[cfg(test)]
 pub(crate) fn scene_from_tree(tree: &usvg::Tree) -> SvgScene {
-    try_scene_from_tree(tree, true).expect("benchmark fixture exceeds SVG complexity budget")
+    try_scene_from_tree(tree, tree.size(), true)
+        .expect("benchmark fixture exceeds SVG complexity budget")
 }
 
 /// Collects the display list and its paint bounds. / 收集显示列表及其绘制边界。
-fn try_scene_from_tree(tree: &usvg::Tree, allow_path_merge: bool) -> Result<SvgScene, String> {
+fn try_scene_from_tree(
+    tree: &usvg::Tree,
+    viewport: usvg::Size,
+    allow_path_merge: bool,
+) -> Result<SvgScene, String> {
     if allow_path_merge && qualifies_for_merge(tree.root(), 0, &mut (0, 0)) {
-        if let Some(merge) = SceneMerge::for_tree(tree) {
-            return collect_scene(tree, merge);
+        if let Some(merge) = SceneMerge::for_tree(tree, viewport) {
+            return collect_scene(tree, viewport, merge);
         }
     }
-    collect_scene(tree, ())
+    collect_scene(tree, viewport, ())
 }
 
 /// Flattens the tree with an optional draw run. / 展平 SVG 树，并按需合并连续绘制。
-fn collect_scene(tree: &usvg::Tree, mut merge: impl MergePaths) -> Result<SvgScene, String> {
-    let size = tree.size();
+fn collect_scene(
+    tree: &usvg::Tree,
+    viewport: usvg::Size,
+    mut merge: impl MergePaths,
+) -> Result<SvgScene, String> {
     let mut paths = Vec::new();
     let mut images = Vec::new();
     let mut display_list = SvgDisplayList::empty();
@@ -1871,8 +1881,8 @@ fn collect_scene(tree: &usvg::Tree, mut merge: impl MergePaths) -> Result<SvgSce
         bounds.finish(tree.root())
     };
     Ok(SvgScene {
-        width: size.width(),
-        height: size.height(),
+        width: viewport.width(),
+        height: viewport.height(),
         paths,
         display_list: (!display_list.commands.is_empty()).then_some(display_list),
         images,
@@ -1916,8 +1926,8 @@ struct MergeRunLimits {
 
 impl SceneMerge {
     /// Applies the original drawable-geometry threshold after the raw gate. / 通过原始计数门槛后，沿用基于可绘制几何的合并门槛。
-    fn for_tree(tree: &usvg::Tree) -> Option<Self> {
-        reaches_drawable_threshold(tree.root(), 0, &mut (0, 0)).then(|| Self::new(tree.size()))
+    fn for_tree(tree: &usvg::Tree, viewport: usvg::Size) -> Option<Self> {
+        reaches_drawable_threshold(tree.root(), 0, &mut (0, 0)).then(|| Self::new(viewport))
     }
 
     /// Scales normalized limits to Picture coordinates. / 将归一化限制换算成 Picture 坐标。
@@ -2336,7 +2346,7 @@ fn collect(
     Ok(())
 }
 
-/// 将绘制路径的临时缓冲区留在叶子调用的栈帧内。
+/// Keeps temporary draw-path buffers in the leaf stack frame. / 将绘制路径的临时缓冲区留在叶子调用的栈帧内。
 #[inline(never)]
 fn collect_draw_path(
     path: &usvg::Path,
@@ -2770,7 +2780,16 @@ fn merge_cells(
 
 /// Recognizes tiny closed rectangles that use a single cheap fill in Impeller. / 识别 Impeller 可用一次低成本填充的微型闭合矩形。
 fn is_small_fill_rect(path: &SvgPath, max_edge: f32) -> bool {
-    if path.has_stroke || path.verbs != [0, 1, 1, 1, 4] {
+    if path.has_stroke
+        || path.verbs
+            != [
+                WIRE_MOVE_TO,
+                WIRE_LINE_TO,
+                WIRE_LINE_TO,
+                WIRE_LINE_TO,
+                WIRE_CLOSE,
+            ]
+    {
         return false;
     }
     let &[x0, y0, x1, y1, x2, y2, x3, y3] = path.points.as_slice() else {
@@ -2785,23 +2804,27 @@ fn is_small_fill_rect(path: &SvgPath, max_edge: f32) -> bool {
             || (y0 == y1 && y2 == y3 && x1 == x2 && x3 == x0))
 }
 
+/// Fully opaque ARGB alpha channel. / ARGB 完全不透明的 alpha 通道值。
+const OPAQUE_ALPHA: u32 = 255;
+
 /// Preserves primitive lines and tiny rectangles alongside independent paint effects. / 保留独立直线、微型矩形和带独立绘制特效的路径。
 fn merge_eligible(path: &SvgPath, small_rect_edge: f32) -> bool {
     (path.has_fill || path.has_stroke)
-        && path.verbs.first() == Some(&0)
+        && path.verbs.first() == Some(&WIRE_MOVE_TO)
         && !is_small_fill_rect(path, small_rect_edge)
         && path
             .effects
             .as_ref()
             .is_none_or(|e| e.mask.is_none() && e.blur.is_none() && e.stroke_pattern.is_none())
         && (!path.has_stroke
-            || (path.stroke_argb >> 24 == 255
+            || (path.stroke_argb >> 24 == OPAQUE_ALPHA
                 // DrawLine and a compound stroked path can rasterize identical segments differently. / DrawLine 和复合描边可能以不同方式光栅化同一线段。
-                && !(path.verbs == [0, 1] && extra_stroke_points(path).is_empty())
+                && !(path.verbs == [WIRE_MOVE_TO, WIRE_LINE_TO]
+                    && extra_stroke_points(path).is_empty())
                 && path
                     .stroke_gradient
                     .as_ref()
-                    .is_none_or(|g| g.stops.iter().all(|s| s.color_argb >> 24 == 255))))
+                    .is_none_or(|g| g.stops.iter().all(|s| s.color_argb >> 24 == OPAQUE_ALPHA))))
 }
 
 /// Checks every replay paint value while keeping each distinct geometry slice. / 逐项对比回放画笔，并保留独立几何切片。
@@ -3257,6 +3280,17 @@ fn transform_to_vec6(t: &Transform) -> Vec<f32> {
     vec![t.sx, t.ky, t.kx, t.sy, t.tx, t.ty]
 }
 
+/// Wire verb for beginning a contour. / 开始轮廓的 wire 动词。
+const WIRE_MOVE_TO: u8 = 0;
+/// Wire verb for a straight segment. / 直线段的 wire 动词。
+const WIRE_LINE_TO: u8 = 1;
+/// Wire verb for a quadratic curve. / 二次贝塞尔曲线的 wire 动词。
+const WIRE_QUAD_TO: u8 = 2;
+/// Wire verb for a cubic curve. / 三次贝塞尔曲线的 wire 动词。
+const WIRE_CUBIC_TO: u8 = 3;
+/// Wire verb for closing a contour. / 闭合轮廓的 wire 动词。
+const WIRE_CLOSE: u8 = 4;
+
 /// Appends [p]'s segments, mapped through [t], onto [verbs]/[points].
 ///
 /// Reads tiny-skia's two parallel arrays (`verbs()`/`points()`) directly instead
@@ -3287,11 +3321,11 @@ fn append_segments(data: &Path, t: &Transform, verbs: &mut Vec<u8>, points: &mut
     use usvg::tiny_skia_path::PathVerb;
 
     verbs.extend(data.verbs().iter().map(|v| match v {
-        PathVerb::Move => 0u8,
-        PathVerb::Line => 1,
-        PathVerb::Quad => 2,
-        PathVerb::Cubic => 3,
-        PathVerb::Close => 4,
+        PathVerb::Move => WIRE_MOVE_TO,
+        PathVerb::Line => WIRE_LINE_TO,
+        PathVerb::Quad => WIRE_QUAD_TO,
+        PathVerb::Cubic => WIRE_CUBIC_TO,
+        PathVerb::Close => WIRE_CLOSE,
     }));
     append_mapped_points(t, data.points(), points);
 }
@@ -3669,7 +3703,8 @@ fn convert_gradient_stops(stops: &[usvg::Stop], opacity: f32) -> Vec<SvgGradient
         .iter()
         .map(|s| {
             let c = s.color();
-            let a = ((s.opacity().get() * opacity).clamp(0.0, 1.0) * 255.0).round() as u32;
+            let a = ((s.opacity().get() * opacity).clamp(0.0, 1.0) * OPAQUE_ALPHA as f32).round()
+                as u32;
             SvgGradientStop {
                 offset: s.offset().get(),
                 color_argb: argb(a, c.red, c.green, c.blue),
@@ -3726,7 +3761,7 @@ fn paint_argb(paint: &usvg::Paint, opacity: f32) -> u32 {
         usvg::Paint::RadialGradient(rg) => stop_rgb(rg.stops()),
         usvg::Paint::Pattern(_) => (128, 128, 128),
     };
-    let a = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let a = (opacity.clamp(0.0, 1.0) * OPAQUE_ALPHA as f32).round() as u32;
     argb(a, r, g, b)
 }
 
@@ -3963,10 +3998,6 @@ mod tests {
                 "<defs><radialGradient id='g'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#g)'/><rect x='20' width='5' height='4' fill='url(#g)'/>",
             ),
             (
-                "stroke outsets",
-                "<path d='M0 1H5' fill='none' stroke='black' stroke-width='4' stroke-linecap='square'/><path d='M8 1H12' fill='none' stroke='black' stroke-width='4' stroke-linecap='square'/>",
-            ),
-            (
                 "different groups",
                 "<g opacity='.9'><rect width='4' height='4'/></g><rect x='20' width='4' height='4'/>",
             ),
@@ -3984,10 +4015,23 @@ mod tests {
         }
     }
 
+    /// Overlapping stroke outsets block a merge of disjoint centerlines. / 中心线相离但描边外扩相交时禁止合并。
+    #[test]
+    fn overlapping_stroke_outsets_block_merge() {
+        const PAINT: &str =
+            "fill='none' stroke='black' stroke-width='4' stroke-linecap='square' stroke-linejoin='bevel'";
+        for (second, expected) in [("M8 10L10 10L12 11", 2), ("M18 10L20 10L22 11", 1)] {
+            let scene = merge_scene(&format!(
+                "<path d='M1 11L3 10L5 10' {PAINT}/><path d='{second}' {PAINT}/>"
+            ));
+            assert_eq!(scene.paths.len(), expected, "{second}");
+        }
+    }
+
     /// Parses merge fixtures without moving their Picture coordinates. / 解析合并夹具且保持 Picture 坐标原样。
     fn merge_scene(content: &str) -> SvgScene {
         let tree = merge_fixture_tree(content);
-        collect_scene(&tree, SceneMerge::new(tree.size())).unwrap()
+        collect_scene(&tree, tree.size(), SceneMerge::new(tree.size())).unwrap()
     }
 
     /// Provides a fixed viewport for the merge tests. / 为合并测试提供固定视口。
@@ -4028,7 +4072,9 @@ mod tests {
         let source = "<svg xmlns='http://www.w3.org/2000/svg' width='256' height='256'><rect width='4' height='4'/><rect x='15' width='4' height='4'/></svg>";
         let tree = usvg::Tree::from_str(source, usvg_options()).unwrap();
         let mut expected = flutter_rust_bridge::for_generated::SseSerializer::new();
-        collect_scene(&tree, ()).unwrap().sse_encode(&mut expected);
+        collect_scene(&tree, tree.size(), ())
+            .unwrap()
+            .sse_encode(&mut expected);
         MERGE_APPEND_CALLS.with(|calls| calls.set(0));
         let expected = expected.cursor.into_inner();
         for allow in [false, true] {
@@ -4054,7 +4100,9 @@ mod tests {
             body.repeat(MERGE_MIN_PATHS / 2)
         );
         let mut expected = flutter_rust_bridge::for_generated::SseSerializer::new();
-        collect_scene(&tree, ()).unwrap().sse_encode(&mut expected);
+        collect_scene(&tree, tree.size(), ())
+            .unwrap()
+            .sse_encode(&mut expected);
         MERGE_APPEND_CALLS.with(|calls| calls.set(0));
         assert_eq!(
             merge_wire_bytes(&source, false),
@@ -4079,6 +4127,52 @@ mod tests {
         }
     }
 
+    /// Compares implicit and explicit viewports with CSS attribute selectors present. / 有 CSS 属性选择器时对比隐式和显式视口。
+    fn assert_default_viewport_merge_matches(first_two: &str, filler: &str) {
+        let body = format!(
+            "<style>svg[data-unused] path {{ fill: blue }}</style>{first_two}{}",
+            filler.repeat(MERGE_MIN_PATHS - 2)
+        );
+        let implicit = format!("<svg xmlns='http://www.w3.org/2000/svg'>{body}</svg>");
+        let explicit = format!(
+            "<svg xmlns='http://www.w3.org/2000/svg' width='{DEFAULT_VIEWPORT_WIDTH}' height='{DEFAULT_VIEWPORT_HEIGHT}'>{body}</svg>"
+        );
+        let scene = super::parse_svg_with_merge_policy(implicit.clone(), None, true).unwrap();
+        assert_eq!(
+            (scene.width, scene.height, scene.paths.len()),
+            (
+                DEFAULT_VIEWPORT_WIDTH,
+                DEFAULT_VIEWPORT_HEIGHT,
+                MERGE_MIN_PATHS
+            )
+        );
+        assert_eq!(
+            merge_wire_bytes(&implicit, true),
+            merge_wire_bytes(&explicit, true)
+        );
+    }
+
+    /// Keeps strokes beyond the implicit viewport independent. / 让隐式视口之外的描边保持独立。
+    #[test]
+    fn default_viewport_preserves_clipped_strokes_with_attribute_selectors() {
+        const PAINT: &str = "fill='none' stroke='black'";
+        assert_default_viewport_merge_matches(
+            &format!(
+                "<path d='M310 10L311 11L310 12' {PAINT}/><path d='M10 10L11 11L10 12' {PAINT}/>"
+            ),
+            "<rect x='395' y='110' width='4' height='4' fill='red'/>",
+        );
+    }
+
+    /// Uses the implicit viewport's gap for almost-touching fills. / 用隐式视口的间隙门槛判断近邻填充。
+    #[test]
+    fn default_viewport_sets_merge_gap_with_attribute_selectors() {
+        assert_default_viewport_merge_matches(
+            "<rect x='4' y='4' width='4' height='4'/><rect x='8.4' y='4' width='4' height='4'/>",
+            "<rect x='22' y='10' width='4' height='4' fill='red'/>",
+        );
+    }
+
     /// Checks both inclusive thresholds against visible paths and raw control points. / 验证可见路径数和原始控制点数两项门槛均包含等号。
     #[test]
     fn merge_gate_counts_paths_and_curve_control_points() {
@@ -4093,7 +4187,7 @@ mod tests {
             let tree = merge_fixture_tree(&body);
             assert_eq!(qualifies_for_merge(tree.root(), 0, &mut (0, 0)), qualifies);
             MERGE_APPEND_CALLS.with(|calls| calls.set(0));
-            try_scene_from_tree(&tree, true).unwrap();
+            try_scene_from_tree(&tree, tree.size(), true).unwrap();
             MERGE_APPEND_CALLS.with(|calls| assert_eq!(calls.get() > 0, qualifies));
         }
     }
@@ -4124,7 +4218,7 @@ mod tests {
         assert_eq!(counts, (1, 2));
         assert!(reaches_drawable_threshold(tree.root(), 0, &mut (0, 0)));
         MERGE_APPEND_CALLS.with(|calls| calls.set(0));
-        let scene = try_scene_from_tree(&tree, true).unwrap();
+        let scene = try_scene_from_tree(&tree, tree.size(), true).unwrap();
         assert!(scene.paths[0].points.len() / 2 >= MERGE_MIN_POINTS);
         MERGE_APPEND_CALLS.with(|calls| assert_eq!(calls.get(), 0));
     }
@@ -4170,11 +4264,13 @@ mod tests {
     /// The midpoint of an endpoint/control pair can underbound a cubic. / 端点与控制点中点可能低估三次曲线的覆盖。
     #[test]
     fn cubic_bulge_outside_control_midpoints_blocks_merge() {
-        let scene = merge_scene(
-            "<path d='M1 1C1 25 21 25 21 1Z'/><rect x='10' y='17' width='2' height='2'/>",
-        );
-        assert_eq!(scene.paths.len(), 2);
-        assert!(scene.paths[0].verbs.contains(&3));
+        for (y, expected) in [(17, 2), (28, 1)] {
+            let scene = merge_scene(&format!(
+                "<path d='M1 1C1 25 21 25 21 1Z'/><rect x='10' y='{y}' width='3' height='3'/>"
+            ));
+            assert_eq!(scene.paths.len(), expected, "{y}");
+            assert!(scene.paths[0].verbs.contains(&WIRE_CUBIC_TO));
+        }
     }
 
     /// Keeps the two same-color runs on either side of the middle draw. / 保持同色绘制段位于中间绘制的两侧。

@@ -26,7 +26,7 @@ const _pathMergeQuietWindow = Duration(milliseconds: 200);
 /// Poll interval while the first probe is pending. / 首次探针等待期间的轮询间隔。
 const _pathMergePollInterval = Duration(milliseconds: 50);
 
-/// Maximum wait after the first frame submission. / 首帧提交后的最长等待时间。
+/// Maximum wait per foreground session. / 每次进入前台后的最长等待时间。
 const _pathMergeWaitLimit = Duration(seconds: 3);
 
 /// Largest channel difference accepted by the probe. / 探针允许的最大通道差。
@@ -80,27 +80,35 @@ bool debugShouldProbePathMerge({required bool shaderFilterSupported}) =>
 /// Runs the probe from an idle event after a quiet window or the deadline. / 静止窗口或截止时间到达后，从帧外事件启动探针。
 @visibleForTesting
 Future<T> debugRunPathMergeWhenIdle<T>(
-  SchedulerBinding scheduler,
-  Future<T> Function(bool timedOut) probe, {
+  WidgetsBinding binding,
+  Future<T> Function(bool timedOut, bool Function() canReadback) probe, {
   Duration Function()? now,
-}) async {
-  await scheduler.endOfFrame;
+}) {
   final readTime =
       now ?? (() => Duration(microseconds: developer.Timeline.now));
-  final deadline = readTime() + _pathMergeWaitLimit;
-  var lastFrame = scheduler.currentSystemFrameTimeStamp;
-  Duration? quietSince;
   final result = Completer<T>();
+  late final AppLifecycleListener lifecycle;
+  late Duration deadline;
+  late Duration lastFrame;
+  Duration? quietSince;
+  Timer? timer;
+  var probing = false;
+  var interrupted = false;
 
-  /// Observes activity without registering frame callbacks. / 观察帧活动，无需注册逐帧回调。
-  void poll() {
+  /// Checks whether the current GPU attempt still belongs to this foreground session. / 检查当前 GPU 尝试是否仍属于本次前台时段。
+  bool canReadback() =>
+      !interrupted && binding.lifecycleState == ui.AppLifecycleState.resumed;
+
+  /// Reads back only in the foreground and between frames. / 仅在前台的帧间空档执行读回。
+  Future<void> poll() async {
+    if (binding.lifecycleState != ui.AppLifecycleState.resumed) return;
     final time = readTime();
-    final frame = scheduler.currentSystemFrameTimeStamp;
+    final frame = binding.currentSystemFrameTimeStamp;
     if (frame != lastFrame) {
       quietSince = null;
       lastFrame = frame;
     }
-    if (scheduler.hasScheduledFrame || scheduler.transientCallbackCount != 0) {
+    if (binding.hasScheduledFrame || binding.transientCallbackCount != 0) {
       quietSince = null;
     } else {
       quietSince ??= time;
@@ -108,18 +116,50 @@ Future<T> debugRunPathMergeWhenIdle<T>(
     final quiet = quietSince;
     final isQuiet = quiet != null && time - quiet >= _pathMergeQuietWindow;
     if (isQuiet || time >= deadline) {
-      result.complete(Future.sync(() => probe(!isQuiet)));
+      probing = true;
+      interrupted = false;
+      try {
+        final value = await probe(!isQuiet, canReadback);
+        if (canReadback()) result.complete(value);
+      } catch (error, stackTrace) {
+        if (canReadback()) result.completeError(error, stackTrace);
+      } finally {
+        probing = false;
+        if (result.isCompleted) {
+          lifecycle.dispose();
+        } else if (binding.lifecycleState == ui.AppLifecycleState.resumed) {
+          timer = Timer(Duration.zero, poll);
+        }
+      }
       return;
     }
     final remaining = deadline - time;
-    Timer(
+    timer = Timer(
       remaining < _pathMergePollInterval ? remaining : _pathMergePollInterval,
       poll,
     );
   }
 
-  // A timer runs between frames even with a live ticker that starves Priority.idle. / Timer 在帧外执行，常驻 ticker 阻塞 Priority.idle 时也能兜底。
-  Timer.run(poll);
+  /// Restarts the quiet window and deadline on resume. / 恢复前台时重启静止窗口和截止计时。
+  void onLifecycleChange(ui.AppLifecycleState? state) {
+    timer?.cancel();
+    quietSince = null;
+    if (state != ui.AppLifecycleState.resumed) {
+      interrupted = true;
+      return;
+    }
+    deadline = readTime() + _pathMergeWaitLimit;
+    lastFrame = binding.currentSystemFrameTimeStamp;
+    binding.ensureVisualUpdate();
+    // The deadline runs even when the requested frame never arrives. / 即使请求的帧迟迟未到，截止计时也照常运行。
+    if (!probing) timer = Timer(Duration.zero, poll);
+  }
+
+  lifecycle = AppLifecycleListener(
+    binding: binding,
+    onStateChange: onLifecycleChange,
+  );
+  onLifecycleChange(binding.lifecycleState);
   return result.future;
 }
 
@@ -143,8 +183,9 @@ Future<_PathMergeResult> _probePathMergeAfterFrame() async {
   int? startedUs;
   var timedOut = false;
   try {
-    maxDelta = await debugRunPathMergeWhenIdle(SchedulerBinding.instance, (
+    maxDelta = await debugRunPathMergeWhenIdle(WidgetsBinding.instance, (
       fallback,
+      canReadback,
     ) async {
       final dispatcher = ui.PlatformDispatcher.instance;
       final view = dispatcher.implicitView ?? dispatcher.views.firstOrNull;
@@ -153,12 +194,18 @@ Future<_PathMergeResult> _probePathMergeAfterFrame() async {
       dpr = deviceScale;
       timedOut = fallback;
       startedUs = developer.Timeline.now;
-      stopwatch.start();
+      stopwatch
+        ..reset()
+        ..start();
       developer.Timeline.instantSync(
         'xvg.pathMergeProbe.start',
         arguments: {'timedOut': timedOut},
       );
-      return _measurePathMerge(deviceScale);
+      try {
+        return await _measurePathMerge(deviceScale, canReadback);
+      } finally {
+        stopwatch.stop();
+      }
     });
     _pathMergePassed = maxDelta != null && maxDelta <= _pathMergeMaxDelta;
   } catch (_) {
@@ -187,13 +234,13 @@ Future<_PathMergeResult> _probePathMergeAfterFrame() async {
 }
 
 /// Captures all geometry at the original device pixel phase. / 按原设备像素相位一次性快照全部图形。
-Future<int> _measurePathMerge(double dpr) {
+Future<int?> _measurePathMerge(double dpr, bool Function() canReadback) {
   final (groups, clippedStroke) = developer.Timeline.timeSync(
     'xvg.pathMergeProbe.recordPaths',
     () => _buildPathMergeSamples(dpr),
   );
   final edge = (_pathMergeTileEdge * dpr).ceil();
-  return _captureMergeProbe(groups, clippedStroke, dpr, edge);
+  return _captureMergeProbe(groups, clippedStroke, dpr, edge, canReadback);
 }
 
 /// Builds the geometry, including the standalone off-viewport stroke. / 构造探针图形，包括保持独立的视口外描边。
@@ -225,13 +272,13 @@ Future<int> _measurePathMerge(double dpr) {
         'M88.19 5.33H112.61V13.78H88.19Z',
       ],
     ),
-    // Line and edge clipping coverage. / 细直线和跨越画布边缘的亚像素描边。
+    // Thin polylines preserve line and edge coverage while avoiding the standalone DrawLine path. / 细折线保留直线和画布边缘的覆盖，同时避开生产中独立绘制的 DrawLine 快路径。
     (
       [stroke],
       ui.PathFillType.nonZero,
       [
-        'M52.27 22.03L75.67 24.18',
-        'M85.27 23.03L108.67 25.18',
+        'M52.27 22.03L63.97 23.18L75.67 24.18',
+        'M85.27 23.03L96.97 24.18L108.67 25.18',
         'M${0.05 / dpr} 22L${0.14 / dpr} 23L${0.05 / dpr} 24',
         'M3 26L4 27L3 28',
       ],
@@ -286,11 +333,12 @@ Future<int> _measurePathMerge(double dpr) {
 }
 
 /// Draws both tiles with independent clips and reads them back together. / 两侧独立裁剪绘制，共用一次读回。
-Future<int> _captureMergeProbe(
+Future<int?> _captureMergeProbe(
   List<_PathMergeSample> groups,
   (ui.Paint, ui.Path) clippedStroke,
   double dpr,
   int edge,
+  bool Function() canReadback,
 ) async {
   final picture = developer.Timeline.timeSync(
     'xvg.pathMergeProbe.recordPicture',
@@ -321,6 +369,7 @@ Future<int> _captureMergeProbe(
       task.finish();
     }
     try {
+      if (!canReadback()) return null;
       task.start('xvg.pathMergeProbe.toByteData');
       final ByteData data;
       try {

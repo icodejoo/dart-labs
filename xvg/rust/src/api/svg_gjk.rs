@@ -61,6 +61,7 @@ impl Point {
 impl std::ops::Sub for Point {
     type Output = Self;
 
+    /// Subtracts the other point component-wise. / 逐分量减去另一个点。
     fn sub(self, other: Self) -> Self {
         Self {
             x: self.x - other.x,
@@ -72,6 +73,7 @@ impl std::ops::Sub for Point {
 impl std::ops::Neg for Point {
     type Output = Self;
 
+    /// Negates both coordinates. / 对两个坐标取反。
     fn neg(self) -> Self {
         Self {
             x: -self.x,

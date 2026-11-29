@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -40,6 +41,16 @@ Future<Uint8List> _pixels(RustSvgPictureInfo info) async {
   }
 }
 
+/// Delivers the intermediate states in platform order. / 按平台切换顺序发送中间状态。
+void _setForeground(TestWidgetsFlutterBinding binding, bool foreground) {
+  const hidden = ui.AppLifecycleState.hidden;
+  const inactive = ui.AppLifecycleState.inactive;
+  final states = foreground
+      ? [hidden, inactive, ui.AppLifecycleState.resumed]
+      : [inactive, hidden, ui.AppLifecycleState.paused];
+  states.forEach(binding.handleAppLifecycleStateChanged);
+}
+
 /// 验证自动判定、强制开关和缓存一致性。
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -63,6 +74,8 @@ void main() {
     expect(debugComparePathMergeTiles(atlas, edge, edge), 0);
     atlas.setUint8(8, 4);
     expect(debugComparePathMergeTiles(atlas, edge, edge), 1);
+    atlas.setUint8(8, 5);
+    expect(debugComparePathMergeTiles(atlas, edge, edge), 2);
     atlas
       ..setUint8(7, 84)
       ..setUint8(29, 10);
@@ -84,9 +97,10 @@ void main() {
     tester,
   ) async {
     final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.resumed);
     final origin = binding.clock.now();
     final calls = <(bool, SchedulerPhase)>[];
-    final result = debugRunPathMergeWhenIdle(binding, (timedOut) async {
+    final result = debugRunPathMergeWhenIdle(binding, (timedOut, _) async {
       calls.add((timedOut, binding.schedulerPhase));
       return 7;
     }, now: () => binding.clock.now().difference(origin));
@@ -109,11 +123,12 @@ void main() {
     tester,
   ) async {
     final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.resumed);
     final origin = binding.clock.now();
     final calls = <(bool, SchedulerPhase, int)>[];
     final ticker = Ticker((_) {})..start();
     addTearDown(ticker.dispose);
-    final result = debugRunPathMergeWhenIdle(binding, (timedOut) async {
+    final result = debugRunPathMergeWhenIdle(binding, (timedOut, _) async {
       calls.add((
         timedOut,
         binding.schedulerPhase,
@@ -129,6 +144,98 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(calls, [(true, SchedulerPhase.idle, 1)]);
   });
+
+  testWidgets('runs at the deadline even before the requested frame', (
+    tester,
+  ) async {
+    final binding = tester.binding;
+    binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.resumed);
+    final origin = binding.clock.now();
+    final initialFrame = binding.currentSystemFrameTimeStamp;
+    final calls = <(bool, Duration)>[];
+    final result = debugRunPathMergeWhenIdle(binding, (timedOut, _) async {
+      calls.add((timedOut, binding.currentSystemFrameTimeStamp));
+    }, now: () => binding.clock.now().difference(origin));
+    expect(binding.hasScheduledFrame, isTrue);
+    // pump advances timers before delivering the frame.
+    await tester.pump(const Duration(seconds: 3));
+    expect(calls, [(true, initialFrame)]);
+    await result;
+  });
+
+  testWidgets('waits in the background and restarts quiet time on resume', (
+    tester,
+  ) async {
+    final binding = tester.binding;
+    const background = Duration(seconds: 4);
+    binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.resumed);
+    final origin = binding.clock.now();
+    final calls = <bool>[];
+
+    _setForeground(binding, false);
+    final result = debugRunPathMergeWhenIdle(binding, (timedOut, _) async {
+      calls.add(timedOut);
+    }, now: () => binding.clock.now().difference(origin));
+    await tester.pump(background);
+    expect(calls, isEmpty);
+
+    _setForeground(binding, true);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(calls, isEmpty);
+
+    _setForeground(binding, false);
+    await tester.pump(background);
+    expect(calls, isEmpty);
+
+    _setForeground(binding, true);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 199));
+    expect(calls, isEmpty);
+    await tester.pump(const Duration(milliseconds: 51));
+    expect(calls, [false]);
+    await result;
+  });
+
+  testWidgets(
+    'retries an interrupted readback after returning to the foreground',
+    (tester) async {
+      final binding = tester.binding;
+      binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.resumed);
+      final origin = binding.clock.now();
+      final releaseFirst = Completer<void>();
+      final calls = <(bool, bool)>[];
+      bool? canContinueFirst;
+      final result = debugRunPathMergeWhenIdle(binding, (
+        timedOut,
+        canReadback,
+      ) async {
+        calls.add((timedOut, canReadback()));
+        if (calls.length == 1) {
+          await releaseFirst.future;
+          canContinueFirst = canReadback();
+          throw StateError('readback interrupted');
+        }
+        return 7;
+      }, now: () => binding.clock.now().difference(origin));
+      await tester.pump();
+      const settle = Duration(milliseconds: 250);
+      await tester.pump(settle);
+      expect(calls, [(false, true)]);
+
+      _setForeground(binding, false);
+      releaseFirst.complete();
+      await tester.pump(const Duration(seconds: 4));
+      expect(canContinueFirst, isFalse);
+      expect(calls, hasLength(1));
+
+      _setForeground(binding, true);
+      await tester.pump();
+      await tester.pump(settle);
+      expect(calls, [(false, true), (false, true)]);
+      expect(await result, 7);
+    },
+  );
 
   test(
     'flutter_tester uses independent draws and skips GPU readback',
@@ -150,6 +257,40 @@ void main() {
       expect(debugPathMergeProbeResult, same(firstProbe));
     },
   );
+
+  test('late worker returns the sync picture and disposes its own', () async {
+    debugStaticSvgAsyncParseThreshold = 0;
+    debugPathMergeOverride = false;
+    final created = <ui.Picture>[];
+    final disposed = <ui.Picture>[];
+    final previousCreate = ui.Picture.onCreate;
+    final previousDispose = ui.Picture.onDispose;
+    ui.Picture.onCreate = created.add;
+    ui.Picture.onDispose = disposed.add;
+    try {
+      final pending = cache.getOrRenderAsync(source);
+      expect(cache.peek(source), isNull);
+      expect(created, isEmpty);
+
+      debugPathMergeOverride = true;
+      final sync = cache.getOrRender(source);
+      expect(sync.pathCount, xvgRasterMinPaths - 1);
+      expect(created, [sync.picture]);
+
+      final workerResult = await pending;
+      expect(created, hasLength(2));
+      expect(workerResult.picture, same(sync.picture));
+      expect(cache.peek(source), same(sync));
+      expect(cache.getOrRender(source).picture, same(sync.picture));
+      expect(disposed, [created.last]);
+    } finally {
+      ui.Picture.onCreate = previousCreate;
+      ui.Picture.onDispose = previousDispose;
+      for (final picture in created.where((p) => !disposed.contains(p))) {
+        picture.dispose();
+      }
+    }
+  });
 
   test(
     'the sync renderer preserves the cached picture across a pass',
