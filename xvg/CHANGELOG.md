@@ -1,6 +1,9 @@
-## Unreleased
+## 0.4.0
 
-- Prerender complex static SVG widgets on a native Rust worker, with external textures on Android and frame-paced uploads on other native platforms. Remove GPU path merging and its runtime pixel probe.
+- Prerender complex static SVG widgets (at least 100 paths or 15,000 points) on a native Rust worker with resvg, keeping the UI thread free while they load. Android presents them through external textures; other native platforms upload frame-paced 256 KiB strips. SVGs that embed raster images, or whose temporary layers would exceed the native budget, stay on the GPU path. Web is unchanged. Remove GPU path merging and its runtime pixel probe.
+- Android: the package now registers a Java plugin class (`XvgPlugin`) for the external textures; no Kotlin Gradle plugin is required.
+- Add `XvgCpuRaster.pinAndroidRasterThread` (default `true`): while a prerendered SVG loads and presents on Android, Flutter's raster thread is temporarily limited to faster cores.
+- Native library size: drop the Flutter Rust Bridge panic-backtrace hook and console logger, which never run with the release `panic=immediate-abort` build, and disable unused bridge features. Android arm64 `libxvg.so` is 698 KB (0.3.1: 510 KB), including resvg.
 - Static SVGs without width, height, or a viewBox use a 300 × 150 intrinsic viewport.
 - Match browser rendering on the Dart animation path for SVG lengths, nested viewports, symbol instances, single-line text spans, clip and mask units, paint inheritance and order, and embedded image aspect ratio. SVGs without dimensions or a viewBox now default to 300 × 150.
 - Support SMIL numeric and transform addition and accumulation, repeat duration, single-begin interval constraints, and point and dash list animation. Reject invalid SMIL timing lists and calibrate dashes with pathLength.
