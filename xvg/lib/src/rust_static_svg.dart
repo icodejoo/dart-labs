@@ -1,11 +1,4 @@
-// Static SVG rendering via the Rust (usvg) parser: parse once through FFI,
-// bake the flat display list into a cached ui.Picture, then replay it every
-// frame. Mirrors the caching shape of fvendor's static_svg_fast.dart, but the
-// parse step is Rust/FFI instead of the pure-Dart parser.
-//
-// 静态 SVG 渲染，走 Rust（usvg）解析：一次性过 FFI 解析，把扁平显示列表烘焙成
-// 缓存的 ui.Picture，之后每帧重放。缓存思路参照 fvendor 的
-// static_svg_fast.dart，区别是解析这一步换成 Rust/FFI。
+// Static SVGs parse through Rust (usvg), with complex native assets prerendered as bitmaps and the remaining assets replayed from cached pictures. / 静态 SVG 由 Rust（usvg）解析，原生端复杂图走位图预渲染，其余资源重放缓存的 Picture。
 
 import 'dart:async';
 import 'dart:collection';
@@ -81,18 +74,12 @@ typedef _StaticAsset = ({
   RustSvgPictureInfo? picture,
   XvgRasterSourceLease? raster,
   Size size,
-  bool pixelSnapRisk,
   (String, int?)? key,
 });
 
 /// Adapts a cached Picture to the widget's resolved input. / 将缓存 Picture 转为静态组件输入。
-_StaticAsset _vectorAsset(RustSvgPictureInfo info) => (
-  picture: info,
-  raster: null,
-  size: info.size,
-  pixelSnapRisk: info.hasPixelSnapRisk,
-  key: null,
-);
+_StaticAsset _vectorAsset(RustSvgPictureInfo info) =>
+    (picture: info, raster: null, size: info.size, key: null);
 
 /// Whether this widget should attempt native raster admission. / 静态组件是否应检查原生预渲染准入。
 bool get _canUseCpuRaster => !kIsWeb && xvgRasterCacheOverride == null;
@@ -564,7 +551,6 @@ class RustXvgPictureCache {
       picture: null,
       raster: XvgRasterSourceLease(source),
       size: Size(prepared.width, prepared.height),
-      pixelSnapRisk: prepared.pixelSnapRisk,
       key: key,
     );
     _rasterSources[key] = asset;
@@ -1443,11 +1429,11 @@ class StaticXvg extends StatefulWidget {
   /// Raw static SVG markup (no `<animate>`). / 原始静态 SVG 源（无 `<animate>`）。
   final String source;
 
-  /// Composition alignment; auto enables it for mask/clip risk or bitmap caching. Only positive
+  /// Composition alignment; auto enables it for mask/clip risk or bitmap rendering. Only positive
   /// axis-aligned scaling and translation apply; visual edges move <1 physical
   /// pixel. Layout, hit tests and semantics retain their original positions.
   /// See [XvgPixelSnap] for an example.
-  /// 合成对齐默认 auto，有遮罩/裁剪风险或启用位图缓存时开启；仅平移及轴对齐正缩放生效，边缘
+  /// 合成对齐默认 auto，有遮罩/裁剪风险或使用位图渲染时开启；仅平移及轴对齐正缩放生效，边缘
   /// 视觉修正 <1 物理像素；布局、点击及语义保留原位置，示例见 [XvgPixelSnap]。
   final XvgPixelSnap pixelSnap;
 
@@ -1709,7 +1695,6 @@ class _StaticXvgState extends State<StaticXvg> {
       alignment: widget.alignment.resolve(Directionality.maybeOf(context)),
       colorFilter: widget.colorFilter,
       pixelSnap: widget.pixelSnap,
-      pixelSnapRisk: asset.pixelSnapRisk,
       fallback: (context) => FutureBuilder<RustSvgPictureInfo>(
         future: _fallback ??= RustXvgPictureCache.instance._recoverVector(
           asset,

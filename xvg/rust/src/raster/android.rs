@@ -2,7 +2,7 @@
 
 use super::{
     window_buffer::{with_locked_buffer, WindowBuffer},
-    Geometry, BYTES_PER_PIXEL,
+    BYTES_PER_PIXEL,
 };
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -43,28 +43,28 @@ impl Drop for Window {
 
 impl Window {
     /// Copies premultiplied rows using the destination stride and posts one buffer. / 按目标跨度拷贝预乘像素并提交一块缓冲。
-    fn post(&self, width: u32, rows: u32, bytes: &[u8]) -> bool {
+    fn post(&self, width: u32, row_bytes: usize, bytes: &[u8]) -> bool {
         let window = self.0.as_ptr();
-        let row_bytes = width as usize * BYTES_PER_PIXEL;
-        if unsafe { ANativeWindow_setBuffersGeometry(window, width as i32, rows as i32, RGBA_8888) }
-            != 0
-        {
+        let width = width as i32;
+        let rows = (bytes.len() / row_bytes) as i32;
+        if unsafe { ANativeWindow_setBuffersGeometry(window, width, rows, RGBA_8888) } != 0 {
             return false;
         }
         with_locked_buffer(
             |buf| unsafe { ANativeWindow_lock(window, buf, ptr::null_mut()) == 0 },
             |buf| {
-                let valid = buf.width == width as i32
-                    && buf.height == rows as i32
+                let valid = buf.width == width
+                    && buf.height == rows
                     && buf.stride >= buf.width
                     && buf.format == RGBA_8888
                     && !buf.bits.is_null();
                 if valid {
+                    let stride_bytes = buf.stride as usize * BYTES_PER_PIXEL;
                     for (row, pixels) in bytes.chunks_exact(row_bytes).enumerate() {
                         unsafe {
                             ptr::copy_nonoverlapping(
                                 pixels.as_ptr(),
-                                buf.bits.add(row * buf.stride as usize * BYTES_PER_PIXEL),
+                                buf.bits.add(row * stride_bytes),
                                 row_bytes,
                             )
                         };
@@ -93,11 +93,11 @@ pub(super) struct SurfaceBatch {
 }
 
 impl SurfaceBatch {
-    /// Posts all bands to the current surface generation. / 向同一代 Surface 提交全部条带。
+    /// Posts all bands with the length checked at enqueue time. / 使用入队时校验的条带字节数向同一代 Surface 提交像素。
     pub(super) fn post(
         &self,
-        geometry: Geometry,
-        band_rows: u32,
+        width: u32,
+        band_bytes: usize,
         bytes: &[u8],
         cancelled: &AtomicBool,
     ) -> Result<bool, String> {
@@ -108,8 +108,7 @@ impl SurfaceBatch {
             };
             (surfaces.generation, windows)
         };
-        let row_bytes = geometry.width as usize * BYTES_PER_PIXEL;
-        let band_bytes = super::band_bytes(geometry.width, geometry.height, band_rows)?;
+        let row_bytes = width as usize * BYTES_PER_PIXEL;
         let mut success = true;
         for (window, band) in windows.iter().zip(bytes.chunks(band_bytes)) {
             if cancelled.load(Ordering::Acquire)
@@ -117,7 +116,7 @@ impl SurfaceBatch {
             {
                 return Ok(false);
             }
-            if !window.post(geometry.width, (band.len() / row_bytes) as u32, band) {
+            if !window.post(width, row_bytes, band) {
                 success = false;
                 break;
             }
@@ -137,19 +136,19 @@ static NEXT_BATCH: AtomicU32 = AtomicU32::new(1);
 /// Active batches across Flutter engines. / 各 Flutter 引擎的活动纹理组。
 static BATCHES: Mutex<Option<HashMap<u32, Arc<SurfaceBatch>>>> = Mutex::new(None);
 
-/// Looks up a batch and checks its geometry before enqueueing work. / 入队前查找并校验纹理组。
+/// Looks up a batch and returns its validated band length before enqueueing work. / 入队前查找纹理组并返回已校验的条带字节数。
 pub(super) fn batch(
     id: u32,
-    geometry: Geometry,
+    width: u32,
+    height: u32,
     band_rows: u32,
-) -> Result<Arc<SurfaceBatch>, String> {
+) -> Result<(Arc<SurfaceBatch>, usize), String> {
     let batch = lookup(id).ok_or("SVG texture group was released")?;
-    super::band_bytes(geometry.width, geometry.height, band_rows)?;
-    if geometry.height.div_ceil(band_rows) as usize != batch.surfaces.lock().unwrap().windows.len()
-    {
+    let band_bytes = super::band_bytes(width, height, band_rows)?;
+    if height.div_ceil(band_rows) as usize != batch.surfaces.lock().unwrap().windows.len() {
         return Err("Invalid SVG texture bands".into());
     }
-    Ok(batch)
+    Ok((batch, band_bytes))
 }
 
 /// Retrieves a native batch by id. / 按编号查找原生纹理组。

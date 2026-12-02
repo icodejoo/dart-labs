@@ -14,20 +14,13 @@ import 'package:xvg/src/xvg_cpu_raster.dart';
 import 'package:xvg/src/xvg_raster_cache.dart';
 import 'package:xvg/xvg.dart';
 
-/// Premultiplied color byte count. / 预乘颜色的字节数。
-const _channels = 4;
+import 'fixtures/cpu_raster_pixels.dart';
 
 /// Width making the SVG cross a 256 KiB band. / 让图像跨过 256 KiB 条带的宽度。
 const _width = 320;
 
 /// Height making the final band partial. / 让最后条带不足整带的高度。
 const _height = 256;
-
-/// Expected RGBA of the upper portion. / 上部预期的 RGBA 颜色。
-const _red = [255, 0, 0, 255];
-
-/// Expected RGBA of the lower portion. / 下部预期的 RGBA 颜色。
-const _blue = [0, 0, 255, 255];
 
 /// Generates a document with controlled path counts. / 生成路径数量可控的图稿。
 String _svg(String content) =>
@@ -38,12 +31,6 @@ PreparedSvg _prepare(String source) => prepareSvg(
   data: source,
   minPaths: xvgRasterMinPaths,
   minPoints: xvgRasterMinPoints,
-);
-
-/// Extracts one pixel from a row. / 读取任意一行上的一个像素。
-List<int> _pixel(ByteData bytes, int row) => bytes.buffer.asUint8List(
-  bytes.offsetInBytes + row * _width * _channels,
-  _channels,
 );
 
 /// Expresses a test resolution in physical pixels. / 用物理像素表示待判定的分辨率。
@@ -157,14 +144,15 @@ void main() {
           final image = await render.toImage();
           try {
             final bytes = (await image.toByteData())!;
-            if (_pixel(bytes, 0).last == 0) {
+            final first = rasterPixel(bytes);
+            if (first.last == 0) {
               await Future<void>.delayed(const Duration(milliseconds: 5));
               continue;
             }
-            expect(_pixel(bytes, 0), _red);
-            expect(_pixel(bytes, bandRows - 1), _red);
-            expect(_pixel(bytes, bandRows), _blue);
-            expect(_pixel(bytes, _height - 1), _blue);
+            expect(first, rasterRedPixel);
+            expect(rasterPixel(bytes, (bandRows - 1) * _width), rasterRedPixel);
+            expect(rasterPixel(bytes, bandRows * _width), rasterBluePixel);
+            expect(rasterPixel(bytes, (_height - 1) * _width), rasterBluePixel);
             return;
           } finally {
             image.dispose();
@@ -235,7 +223,7 @@ void main() {
                 final expected = ZLibCodec().decode(
                   reference.readAsBytesSync(),
                 );
-                final length = width * heights[index] * _channels;
+                final length = width * heights[index] * xvgRasterBytesPerPixel;
                 expect(expected.length, length);
                 final actual = xvgRasterBytes(pixels.address(), 0, length);
                 for (var i = 0; i < length; i++) {

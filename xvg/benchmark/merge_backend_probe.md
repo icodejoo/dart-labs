@@ -17,7 +17,7 @@ summary: 单次快照与读回，验证 Android 静止窗口和旧版 raster 峰
 
 SM-A566B、DPR 2.8125、Flutter 3.50.1 profile。每个后端使用同一 APK，轮换自动、强制关和强制开，各三次冷进程。两个 APK 以 `XVG_BENCH_JNI_DIR` 注入上一轮 ARM64 JNI，逐包核对 `libxvg.so` SHA-256（`bd035b96…837c6`）及实机渲染器日志。新阶段测量未运行 Perfetto。
 
-场景在 2 s 动画、2 s 静止、2 s 动画中持续显示同一张 SVG Picture，动画每帧重绘标记和 Picture。保留 192 个相离四边形，改为每行同色以让强制开真正合到 12 条路径。旧版采用逐条交替色。下表每格为 **UI / raster 峰值范围（ms）**，活动段括号内是三轮 **vsync / raster 完成缺口**。静止段仅有 1 个边界帧，预期静止时段不计缺口。窗口按 `FrameTiming.vsyncStart` 归段，缺口以相邻帧时间戳估算。[基准入口](bench_app/lib/path_merge_jank_main.dart)
+场景在 2 s 动画、2 s 静止、2 s 动画中持续显示同一张 SVG Picture，动画每帧重绘标记和 Picture。保留 192 个相离四边形，改为每行同色以让强制开真正合到 12 条路径。旧版采用逐条交替色。下表每格为 **UI / raster 峰值范围（ms）**，活动段括号内是三轮 **vsync / raster 完成缺口**。静止段仅有 1 个边界帧，预期静止时段不计缺口。窗口按 `FrameTiming.vsyncStart` 归段，缺口以相邻帧时间戳估算。历史基准入口 `bench_app/lib/path_merge_jank_main.dart` 见 `0686593d`。
 
 | 后端 · 模式 | 首段动画 | 静止 | 恢复动画 |
 | --- | --- | --- | --- |

@@ -35,9 +35,6 @@ const _window = Duration(seconds: 3);
 /// Lets Flutter flush batched timing callbacks outside the scored window. / 在计分窗口外等待 Flutter 交付成批帧时序。
 const _reportDelay = Duration(milliseconds: 150);
 
-/// RGBA bytes per pixel. / 每像素的 RGBA 字节数。
-const _pixelBytes = 4;
-
 /// Intercepts completed Surface posts in validation only. / 仅在验证应用中观察完成的 Surface 提交。
 class _SurfaceObserver extends BaseHandler {
   /// Receives a timestamp just after Rust reports all Surface posts. / 接收 Rust 报告 Surface 提交完成后的时间戳。
@@ -275,7 +272,7 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
       'replays': widget.observer.replays,
       'width': mapping.width,
       'height': mapping.height,
-      'bytes': mapping.width * mapping.height * _pixelBytes,
+      'bytes': mapping.width * mapping.height * xvgRasterBytesPerPixel,
       'densityScale':
           mapping.width /
           ((row['dp'] as int) * View.of(context).devicePixelRatio),
@@ -351,7 +348,7 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
     );
     final width = row['referenceWidth'] as int;
     final height = row['referenceHeight'] as int;
-    final length = width * height * _pixelBytes;
+    final length = width * height * xvgRasterBytesPerPixel;
     final prepared = await prepareSvgAsync(
       data: widget.sources[id]!,
       minPaths: xvgRasterMinPaths,

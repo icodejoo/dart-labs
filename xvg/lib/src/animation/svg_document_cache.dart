@@ -292,14 +292,10 @@ class XvgDocumentCache {
   ///     XvgDocumentCache.instance.getOrParse(svgSource);
   /// ```
   ({SvgDocument document, bool hasImages}) getOrParse(String source) =>
-      _getOrParse(source, debugLanguageKey());
+      _getOrParse((source, debugLanguageKey()));
 
   /// Parses with the language snapshot captured when the request started. / 使用请求开始时取得的语言快照解析。
-  ({SvgDocument document, bool hasImages}) _getOrParse(
-    String source,
-    String languageKey,
-  ) {
-    final key = (source, languageKey);
+  ({SvgDocument document, bool hasImages}) _getOrParse((String, String) key) {
     // A plain lookup, with no recency bookkeeping: this used to `remove` the
     // entry and reinsert it to move it to the most-recently-used end, which
     // now buys nothing at all — [_evictOne] picks its victim at random and
@@ -313,6 +309,7 @@ class XvgDocumentCache {
     // 命中路径正是本类最热的路径。
     final hit = _entries[key];
     if (hit != null) return (document: hit, hasImages: false);
+    final (source, languageKey) = key;
     return _remember(
       key,
       parseAnimatedSvgDocument(source, languageKey: languageKey),
@@ -341,21 +338,23 @@ class XvgDocumentCache {
   Future<({SvgDocument document, bool hasImages})> getOrParseAsync(
     String source,
   ) {
-    final languageKey = debugLanguageKey();
-    final key = (source, languageKey);
+    final key = (source, debugLanguageKey());
     final pending = _inFlight[key];
     if (pending != null) return pending;
     try {
-      if (_entries.containsKey(key) ||
-          _rootOnlySources.contains(key) ||
+      final hit = _entries[key];
+      if (hit != null) {
+        return SynchronousFuture((document: hit, hasImages: false));
+      }
+      if (_rootOnlySources.contains(key) ||
           (_workerUnavailableUntil != null &&
               debugWorkerClock().isBefore(_workerUnavailableUntil!))) {
-        return SynchronousFuture(_getOrParse(source, languageKey));
+        return SynchronousFuture(_getOrParse(key));
       }
       final scan = scanSourceForWorker(source);
       if (scan.hasImageElement ||
           scan.tagCount < documentParseWorkerNodeThreshold) {
-        return SynchronousFuture(_getOrParse(source, languageKey));
+        return SynchronousFuture(_getOrParse(key));
       }
     } catch (error, stack) {
       return Future.error(error, stack);
@@ -460,8 +459,8 @@ class XvgDocumentCache {
     (String, String) key,
     int generation,
   ) {
+    if (generation == _cacheGeneration) return _getOrParse(key);
     final (source, languageKey) = key;
-    if (generation == _cacheGeneration) return _getOrParse(source, languageKey);
     final document = parseAnimatedSvgDocument(source, languageKey: languageKey);
     return (document: document, hasImages: documentHasImages(document));
   }

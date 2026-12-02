@@ -15,17 +15,13 @@ import 'package:xvg/src/xvg_cpu_raster.dart';
 import 'package:xvg/src/xvg_raster_cache.dart';
 import 'package:xvg/xvg.dart';
 
+import 'fixtures/cpu_raster_pixels.dart';
+
 /// Intrinsic and initial reported extents. / 固有尺寸与首次报告的尺寸。
 const _side = 100.0;
 
 /// A path repeated to meet the native decision threshold. / 重复到原生分流门槛的路径。
 const _rect = '<rect width="100" height="100" fill="currentColor"/>';
-
-/// Expected premultiplied red pixel. / 预期的预乘红色像素。
-const _redPixel = [255, 0, 0, 255];
-
-/// Expected premultiplied blue pixel. / 预期的预乘蓝色像素。
-const _bluePixel = [0, 0, 255, 255];
 
 /// Returns a native-complex fixture. / 返回达到原生复杂度门槛的夹具。
 String _art([String content = '']) =>
@@ -126,7 +122,7 @@ Future<List<int>> _sample(GlobalKey key) async {
   final image = await boundary.toImage();
   try {
     final bytes = (await image.toByteData())!;
-    return bytes.buffer.asUint8List(bytes.offsetInBytes, 4).toList();
+    return rasterPixel(bytes).toList();
   } finally {
     image.dispose();
   }
@@ -488,15 +484,15 @@ void main() {
       );
       await tester.runAsync(() async {
         await tester.pumpWidget(art(red));
-        await _awaitSample(tester, key, _redPixel);
+        await _awaitSample(tester, key, rasterRedPixel);
         final replacement = Completer<void>();
         calls.pauseDelivery = replacement;
         await tester.pumpWidget(art(blue));
-        expect(await _sample(key), _redPixel);
+        expect(await _sample(key), rasterRedPixel);
         await _until(tester, () => calls.starts.length == 2);
-        expect(await _sample(key), _redPixel);
+        expect(await _sample(key), rasterRedPixel);
         replacement.complete();
-        await _awaitSample(tester, key, _bluePixel);
+        await _awaitSample(tester, key, rasterBluePixel);
         await tester.pumpWidget(const SizedBox.shrink());
       });
     },
@@ -595,7 +591,7 @@ void main() {
         await tester.pumpWidget(mount(101));
         await Future<void>.delayed(const Duration(milliseconds: 5300));
         paused.complete();
-        await _awaitSample(tester, key, _redPixel);
+        await _awaitSample(tester, key, rasterRedPixel);
         expect(calls.starts.map((mapping) => mapping.width), [100, 101]);
         expect(calls.deliveries.last.ready, isTrue);
         expect(calls.entries, isNot(contains('SvgRasterSource_vector')));

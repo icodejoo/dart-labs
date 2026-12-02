@@ -131,34 +131,18 @@ impl Drop for Job {
     }
 }
 
-/// Validated output dimensions. / 已校验的输出尺寸。
-#[derive(Clone, Copy)]
-struct Geometry {
-    /// Width and height in physical pixels. / 物理像素宽高。
-    width: u32,
-    height: u32,
-    /// Bytes charged to the in-flight budget. / 计入在途预算的字节数。
-    bytes: usize,
-}
-
-impl Geometry {
-    /// Checks size and count without integer overflow. / 检查尺寸与字节数并避免整数溢出。
-    fn new(width: u32, height: u32) -> Result<Self, String> {
-        let bytes = u64::from(width) * u64::from(height.min(MAX_SIDE)) * BYTES_PER_PIXEL as u64;
-        if width == 0
-            || height == 0
-            || width > MAX_SIDE
-            || height > MAX_SIDE
-            || bytes > OUTPUT_BUDGET as u64
-        {
-            return Err("SVG raster size exceeds the native output budget".into());
-        }
-        Ok(Self {
-            width,
-            height,
-            bytes: bytes as usize,
-        })
+/// Checks size and returns the output budget charge without integer overflow. / 校验尺寸并返回输出占用字节数，避免整数溢出。
+fn output_bytes(width: u32, height: u32) -> Result<usize, String> {
+    let bytes = u64::from(width) * u64::from(height.min(MAX_SIDE)) * BYTES_PER_PIXEL as u64;
+    if width == 0
+        || height == 0
+        || width > MAX_SIDE
+        || height > MAX_SIDE
+        || bytes > OUTPUT_BUDGET as u64
+    {
+        return Err("SVG raster size exceeds the native output budget".into());
     }
+    Ok(bytes as usize)
 }
 
 /// Computes a validated band length before Android accesses pixel memory. / Android 访问像素前计算已校验的条带字节数。
@@ -181,13 +165,13 @@ struct Request {
     viewport: usvg::Size,
     /// Pixel mapping and validated byte count. / 像素映射及已校验的字节数。
     mapping: SvgRasterMapping,
-    geometry: Geometry,
+    bytes: usize,
     /// Lifetime of the consumer and notification. / 消费者生命周期及完成通知。
     control: Arc<Control>,
     result: oneshot::Sender<Delivery>,
-    /// Optional native surface and its band height. / 可选原生 Surface 及条带高度。
+    /// Optional native surfaces, validated band length and affinity flag. / 可选原生 Surface、已校验的条带字节数与绑核开关。
     #[cfg(target_os = "android")]
-    target: Option<(Arc<android::SurfaceBatch>, u32, bool)>,
+    target: Option<(Arc<android::SurfaceBatch>, usize, bool)>,
 }
 
 /// The worker's shared accounting and work queue. / 工作线程的共享计量及请求队列。
@@ -206,11 +190,11 @@ struct Queue {
 impl Queue {
     /// Admits the first job whose turn and budget have arrived. / 队首获得预算后放行。
     fn take_ready(&mut self) -> Option<Request> {
-        if self.pending.front()?.geometry.bytes > OUTPUT_BUDGET - self.used {
+        if self.pending.front()?.bytes > OUTPUT_BUDGET - self.used {
             return None;
         }
         let request = self.pending.pop_front()?;
-        self.used += request.geometry.bytes;
+        self.used += request.bytes;
         Some(request)
     }
 }
@@ -285,18 +269,16 @@ pub(crate) fn submit(
     band_rows: u32,
     pin_raster_thread: bool,
 ) -> Result<Job, String> {
-    let geometry = Geometry::new(mapping.width, mapping.height)?;
+    let bytes = output_bytes(mapping.width, mapping.height)?;
     mapping.validate()?;
     source.scratch.validate(mapping)?;
     #[cfg(target_os = "android")]
     let target = if surface_batch == 0 {
         None
     } else {
-        Some((
-            android::batch(surface_batch, geometry, band_rows)?,
-            band_rows,
-            pin_raster_thread,
-        ))
+        let (batch, band_bytes) =
+            android::batch(surface_batch, mapping.width, mapping.height, band_rows)?;
+        Some((batch, band_bytes, pin_raster_thread))
     };
     #[cfg(not(target_os = "android"))]
     let _ = (surface_batch, band_rows, pin_raster_thread);
@@ -319,7 +301,7 @@ pub(crate) fn submit(
         tree: source.tree.clone(),
         viewport: source.viewport,
         mapping,
-        geometry,
+        bytes,
         control: control.clone(),
         result,
         #[cfg(target_os = "android")]
@@ -401,7 +383,7 @@ impl Worker {
             let mut pixels = Pixels {
                 buffer: None,
                 worker: self.clone(),
-                reserved: request.geometry.bytes,
+                reserved: request.bytes,
             };
             let outcome = self.render(&request, &mut cache, &mut spare, &mut pixels);
             let result = match outcome {
@@ -501,11 +483,11 @@ impl Worker {
         };
         pixels.buffer = Some(buffer);
         #[cfg(target_os = "android")]
-        if let Some((surfaces, rows, _)) = &request.target {
+        if let Some((surfaces, band_bytes, _)) = &request.target {
             return surfaces
                 .post(
-                    request.geometry,
-                    *rows,
+                    request.mapping.width,
+                    *band_bytes,
                     pixels.bytes(),
                     &request.control.cancelled,
                 )
@@ -764,7 +746,7 @@ mod tests {
     fn large_filter_is_rejected_before_work_is_enqueued() {
         let svg = source("<svg xmlns='http://www.w3.org/2000/svg' width='1536' height='1536'><defs><filter id='f' x='-200%' y='-200%' width='500%' height='500%'><feGaussianBlur stdDeviation='20'/></filter></defs><rect width='1536' height='1536' filter='url(#f)'/></svg>");
         let extent = mapping(1536, 1536);
-        assert!(Geometry::new(extent.width, extent.height).is_ok());
+        assert!(output_bytes(extent.width, extent.height).is_ok());
         assert!(submit(&svg, extent, 0, 0, false)
             .err()
             .unwrap()

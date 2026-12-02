@@ -5,12 +5,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 /// Aligns the painted SVG viewport to physical pixels during composition.
-/// Defaults to [auto], which aligns viewports with mask/clip risk.
+/// Defaults to [auto], which aligns viewports with mask/clip risk and static bitmaps.
 /// Only translation and positive axis-aligned scaling are supported. Visual
 /// edges move by less than one physical pixel; layout, hits and semantics keep
 /// their original coordinates. Use [never] for independent subtree captures.
 ///
-/// 合成时将 SVG 绘制视口对齐物理像素；默认 [auto] 对有遮罩/裁剪风险的视口启用。
+/// 合成时将 SVG 绘制视口对齐物理像素；默认 [auto] 用于有遮罩/裁剪风险的视口及静态位图。
 /// 仅支持平移与轴对齐正缩放；边缘视觉修正小于一个物理像素，布局、点击及语义
 /// 仍使用原坐标。独立子树截图可使用 [never]。
 ///
@@ -18,7 +18,7 @@ import 'package:flutter/widgets.dart';
 /// Xvg.string(source, pixelSnap: XvgPixelSnap.never)
 /// ```
 enum XvgPixelSnap {
-  /// Enable for mask/clip risk. / 有遮罩或裁剪风险时启用。
+  /// Enable for mask/clip risk or static bitmap rendering. / 有遮罩或裁剪风险或使用静态位图时启用。
   auto,
 
   /// Enable for every document under supported transforms. / 支持的变换下始终启用。
@@ -28,7 +28,7 @@ enum XvgPixelSnap {
   never,
 }
 
-/// The viewport shared by layout and both painters. / 布局及两条 painter 共用的视口。
+/// Fitted viewport shared by layout and renderers. / 布局及各渲染路径共用的适配视口。
 Rect svgPaintViewport(
   Size intrinsic,
   Size size,

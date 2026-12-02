@@ -87,9 +87,6 @@ const _maxSide = 8192;
 /// A row range in an image, in physical pixels. / 图像中的物理像素行区间。
 typedef XvgRasterBand = ({int top, int rows});
 
-/// Channel count in each premultiplied pixel. / 每个预乘像素的字节数。
-const _bytesPerPixel = 4;
-
 /// Upper byte size of one non-Android texture upload. / 非 Android 单次纹理上传的字节上限。
 const _uploadBytes = 256 << 10;
 
@@ -109,7 +106,7 @@ Iterable<XvgRasterBand> xvgRasterBands(int height, int maxRows) sync* {
 
 /// Returns the largest whole row count within one Flutter upload. / 返回单次 Flutter 上传能放下的最大整行数。
 int xvgRasterUploadRows(int width) =>
-    math.max(1, _uploadBytes ~/ (width * _bytesPerPixel));
+    math.max(1, _uploadBytes ~/ (width * xvgRasterBytesPerPixel));
 
 /// Checks whether an existing output can cover the new viewport resolution. / 判断已有输出是否能覆盖新的视口分辨率。
 bool xvgCpuRasterCanReuse(XvgRasterExtent desired, XvgRasterExtent previous) =>
@@ -121,8 +118,16 @@ Offset _density(XvgRasterExtent pixels) =>
     Offset(pixels.width.toDouble(), pixels.height.toDouble());
 
 /// Clips first and then chooses the largest proportional output that fits. / 先裁剪可见窗口，再选择预算允许的最大等比输出。
-XvgRasterPlan? xvgPlanRaster(Rect viewport, Rect clip, double sx, double sy) {
-  final window = viewport.intersect(clip);
+XvgRasterPlan? xvgPlanRaster(Rect viewport, Rect clip, double sx, double sy) =>
+    _planRasterWindow(viewport, viewport.intersect(clip), sx, sy);
+
+/// Plans output for an already clipped window. / 为已裁剪的窗口规划输出。
+XvgRasterPlan? _planRasterWindow(
+  Rect viewport,
+  Rect window,
+  double sx,
+  double sy,
+) {
   final width = window.width * sx;
   final height = window.height * sy;
   if (window.isEmpty ||
@@ -132,7 +137,7 @@ XvgRasterPlan? xvgPlanRaster(Rect viewport, Rect clip, double sx, double sy) {
       height <= 0) {
     return null;
   }
-  final pixelBudget = _outputBudget ~/ _bytesPerPixel;
+  final pixelBudget = _outputBudget ~/ xvgRasterBytesPerPixel;
   final reduction = math.min(
     1.0,
     math.min(
@@ -209,7 +214,6 @@ class XvgCpuRasterView extends StatefulWidget {
     required this.alignment,
     required this.colorFilter,
     required this.pixelSnap,
-    required this.pixelSnapRisk,
     required this.fallback,
   });
 
@@ -233,9 +237,6 @@ class XvgCpuRasterView extends StatefulWidget {
 
   /// Physical edge alignment policy. / 物理边缘对齐策略。
   final XvgPixelSnap pixelSnap;
-
-  /// Whether the SVG's mask or clip asks for automatic snapping. / SVG 的遮罩或裁剪是否需要自动对齐。
-  final bool pixelSnapRisk;
 
   /// Supplies a vector widget if rasterization cannot present an image. / 位图无法显示时提供向量组件。
   final Widget Function(BuildContext) fallback;
@@ -265,7 +266,7 @@ class _XvgCpuRasterViewState extends State<XvgCpuRasterView> {
   /// Current queued, rendering or uploading request. / 当前排队、光栅化或上传的请求。
   _RasterWork? _work;
 
-  /// Dimensions that failed while an older bitmap was still available. / 仍有旧位图时失败的目标尺寸。
+  /// Whether a new source is waiting for its first resolution report. / 新源是否在等待首次分辨率报告。
   bool _sourceChanged = false;
 
   /// Frames whose current platform Surface generation still needs pixels. / 当前平台 Surface 代次仍缺少像素的帧。
@@ -300,7 +301,7 @@ class _XvgCpuRasterViewState extends State<XvgCpuRasterView> {
     }
   }
 
-  /// Releases all resources when a new source replaces this view. / 新的源替代视图时释放资源。
+  /// Releases view-owned resources on unmount. / 卸载时释放视图持有的资源。
   @override
   void dispose() {
     _settle?.cancel();
@@ -425,11 +426,12 @@ class _XvgCpuRasterViewState extends State<XvgCpuRasterView> {
     }
     final work = _RasterWork(plan, source, mapping, refresh);
     _work = work;
-    unawaited(_render(work, refresh));
+    unawaited(_render(work));
   }
 
   /// Queues Rust after the early textures have been added to the scene. / 提前挂载的纹理进入场景后再提交 Rust 作业。
-  Future<void> _render(_RasterWork work, _RasterFrame? refresh) async {
+  Future<void> _render(_RasterWork work) async {
+    final refresh = work.frame;
     final extent = work.plan.extent;
     final android = debugXvgRasterAndroidOverride ?? xvgIsAndroidRasterPlatform;
     SvgRasterJob? job;
@@ -460,11 +462,12 @@ class _XvgCpuRasterViewState extends State<XvgCpuRasterView> {
         await work.untilFrame();
       }
       if (work.cancelled) return;
-      generation = frame?.textures?.generation;
+      final textures = frame?.textures;
+      generation = textures?.generation;
       job = work.source.source.start(
         mapping: work.mapping,
-        surfaceBatch: frame?.textures?.id ?? 0,
-        bandRows: frame?.textures?.bandRows ?? 0,
+        surfaceBatch: textures?.id ?? 0,
+        bandRows: textures?.bandRows ?? 0,
         pinRasterThread: android && XvgCpuRaster.pinAndroidRasterThread,
       );
       work.job = job;
@@ -477,7 +480,6 @@ class _XvgCpuRasterViewState extends State<XvgCpuRasterView> {
           // FRB's native finalizer owns the Rust buffer; deterministic disposal returns the budget here. / FRB 原生终结器持有 Rust 缓冲，此处主动归还预算。
           pixels.dispose();
         }
-        if (frame == null) return;
       } else if (!delivery.posted) {
         if (delivery.ready && !work.cancelled) {
           retryExpiredLease = true;
@@ -511,9 +513,11 @@ class _XvgCpuRasterViewState extends State<XvgCpuRasterView> {
         if (refresh == null) {
           _paint.setPending(null);
           work.source.reject(work.mapping);
-          if (!_useFallback) setState(() => _useFallback = true);
-        } else if (_paint.current == frame && !_replay.containsKey(frame)) {
-          if (!_useFallback) setState(() => _useFallback = true);
+        }
+        if (!_useFallback &&
+            (refresh == null ||
+                (_paint.current == frame && !_replay.containsKey(frame)))) {
+          setState(() => _useFallback = true);
         }
       }
     } finally {
@@ -584,7 +588,7 @@ class _XvgCpuRasterViewState extends State<XvgCpuRasterView> {
     SvgRasterPixels pixels,
   ) async {
     final extent = work.plan.extent;
-    final rowBytes = extent.width * _bytesPerPixel;
+    final rowBytes = extent.width * xvgRasterBytesPerPixel;
     final address = pixels.address();
     final images = <ui.Image>[];
     try {
@@ -740,8 +744,8 @@ class XvgRasterUploadGate {
 
 /// Platform-owned textures corresponding to one Rust surface batch. / 对应一个 Rust Surface 组的平台纹理。
 class _TextureBatch {
-  /// Stores the batch id, texture ids and fixed row spacing. / 保存组编号、纹理编号与固定条带行数。
-  _TextureBatch(this.id, this.ids, this.bandRows, this.generation);
+  /// Stores the native batch and its fixed texture bands. / 保存原生纹理组及其固定条带。
+  _TextureBatch(this.id, this.ids, this.bandRows, this.bands, this.generation);
 
   /// Per-engine control channel. / 每个引擎的控制通道。
   static const _channel = MethodChannel('xvg/static_raster');
@@ -760,6 +764,9 @@ class _TextureBatch {
 
   /// Number of rows per full Surface. / 每个完整 Surface 的行数。
   final int bandRows;
+
+  /// Fixed pixel ranges in texture order. / 按纹理顺序保存的固定像素区间。
+  final List<XvgRasterBand> bands;
 
   /// Current Surface generation from the platform channel. / 平台通道报告的当前 Surface 代次。
   int generation;
@@ -792,6 +799,7 @@ class _TextureBatch {
       reply['batch']! as int,
       (reply['textures']! as List).cast<int>(),
       rows,
+      xvgRasterBands(extent.height, rows).toList(growable: false),
       reply['generation']! as int,
     );
     _batches[batch.id] = batch;
@@ -1016,6 +1024,9 @@ class _RasterLayer extends Layer {
   /// Most recent render inputs. / 最近的渲染参数。
   late _RasterBox box;
 
+  /// Scratch transform reset for each composition. / 每次合成前重置的临时变换矩阵。
+  final _world = Matrix4.identity();
+
   /// Measures scale changes even under retained layers. / 在保留图层下也测量缩放变动。
   @override
   bool get alwaysNeedsAddToScene => true;
@@ -1032,12 +1043,12 @@ class _RasterLayer extends Layer {
     ).shift(offset);
     final clip = viewport.intersect(offset & size);
     if (!viewport.isFinite || clip.isEmpty) return;
-    final world = Matrix4.identity();
+    _world.setIdentity();
     final known =
-        PixelSnapLayer.accumulateSceneTransform(parent, world) == null;
-    final sx = known ? world.storage[0] : box.dpr;
-    final sy = known ? world.storage[5] : box.dpr;
-    final plan = xvgPlanRaster(viewport, clip, sx, sy);
+        PixelSnapLayer.accumulateSceneTransform(parent, _world) == null;
+    final sx = known ? _world.storage[0] : box.dpr;
+    final sy = known ? _world.storage[5] : box.dpr;
+    final plan = _planRasterWindow(viewport, clip, sx, sy);
     if (plan == null) return;
     box.observe(plan);
 
@@ -1072,7 +1083,7 @@ class _RasterLayer extends Layer {
     );
     if (frame.textures case final textures?) {
       var index = 0;
-      for (final band in xvgRasterBands(extent.height, textures.bandRows)) {
+      for (final band in textures.bands) {
         final top = viewport.top + viewport.height * band.top / extent.height;
         final bottom =
             viewport.top +

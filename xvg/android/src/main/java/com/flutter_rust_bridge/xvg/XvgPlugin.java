@@ -16,6 +16,10 @@ public final class XvgPlugin implements FlutterPlugin, MethodChannel.MethodCallH
     private static final int MAX_SIDE = 8192;
     /** Control channel shared with Dart. / 与 Dart 共用的控制通道。 */
     private static final String CHANNEL = "xvg/static_raster";
+    /** Batch identifier in replies and events. / 回复及事件中的纹理组标识。 */
+    private static final String BATCH_KEY = "batch";
+    /** Surface generation in replies and events. / 回复及事件中的 Surface 代次。 */
+    private static final String GENERATION_KEY = "generation";
     /** Engine texture registry. / 引擎的纹理注册表。 */
     private TextureRegistry textures;
     /** Engine control channel. / 引擎的控制通道。 */
@@ -88,8 +92,8 @@ public final class XvgPlugin implements FlutterPlugin, MethodChannel.MethodCallH
                         install(id, group, band, producer.getSurface());
                         if (group.created && group.ready()) {
                             Map<String, Long> event = new HashMap<>();
-                            event.put("batch", id);
-                            event.put("generation", group.generation);
+                            event.put(BATCH_KEY, id);
+                            event.put(GENERATION_KEY, group.generation);
                             channel.invokeMethod("available", event);
                         }
                     }
@@ -103,9 +107,9 @@ public final class XvgPlugin implements FlutterPlugin, MethodChannel.MethodCallH
             }
             group.created = true;
             Map<String, Object> reply = new HashMap<>();
-            reply.put("batch", id);
+            reply.put(BATCH_KEY, id);
             reply.put("textures", ids);
-            reply.put("generation", group.generation);
+            reply.put(GENERATION_KEY, group.generation);
             return reply;
         } catch (RuntimeException | Error failure) {
             release(id);
@@ -131,7 +135,7 @@ public final class XvgPlugin implements FlutterPlugin, MethodChannel.MethodCallH
     /** Tracks all Surface producers belonging to one bitmap. / 跟踪一张位图对应的 Surface。 */
     private static final class Group {
         /** Texture producers in band order. / 按条带排序的纹理生产者。 */
-        final List<TextureRegistry.SurfaceProducer> producers = new ArrayList<>();
+        final List<TextureRegistry.SurfaceProducer> producers;
         /** Availability of the current windows. / 当前窗口的可用状态。 */
         final boolean[] available;
         /** Tracks changes since creation. / 跟踪自创建以来的窗口变动。 */
@@ -140,7 +144,10 @@ public final class XvgPlugin implements FlutterPlugin, MethodChannel.MethodCallH
         boolean created;
 
         /** Initializes the required band slots. / 初始化所需的条带槽。 */
-        Group(int count) { available = new boolean[count]; }
+        Group(int count) {
+            producers = new ArrayList<>(count);
+            available = new boolean[count];
+        }
 
         /** Checks all bands before notifying Dart. / 通知 Dart 前检查全部条带。 */
         boolean ready() {

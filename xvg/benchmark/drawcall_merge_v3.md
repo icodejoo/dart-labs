@@ -37,4 +37,4 @@ SM-A566B，Flutter 3.50.1 profile，Impeller Vulkan，120 Hz。两轮反转档�
 
 web-543 的路径数从 82,181 降到 58,190，所有主路径控制点包围盒面积之和从 1.78 增到 3.26 个固有长边平方。覆盖范围扩大可能抵消部分绘制收益。web-481 同一指标从 5.82 增到 61.72，首次快照仍加快，说明面积总和单独不足以预测快照耗时。下一轮可固定组上限，测试每组包围盒面积膨胀率与轮廓数上限，分别量 Impeller 细分和覆盖成本，并以 web-481 的像素差作回归条件。
 
-构建用 `XVG_MERGE_SPAN`、`XVG_MERGE_MAX_PATHS` 和 `XVG_BENCH_JNI_DIR`，1024 跨度取消尺寸限制。四份 APK 中 so 哈希逐份匹配，除签名与 XVG so 外 112 个条目一致。两张图在安装后经 adb 推送，APK 与改动文件的素材指纹检查通过。设备临时文件和转发已清理，原 APK 与系统设置已恢复。 [真机脚本](bench_app/tool/run_drawcall_merge_v3.py) · [原始数据与完整 SHA-256](raster_cache_auto_merge_v3_raw.json)
+构建用 `XVG_MERGE_SPAN`、`XVG_MERGE_MAX_PATHS` 和 `XVG_BENCH_JNI_DIR`，1024 跨度取消尺寸限制。四份 APK 中 so 哈希逐份匹配，除签名与 XVG so 外 112 个条目一致。两张图在安装后经 adb 推送，APK 与改动文件的素材指纹检查通过。设备临时文件和转发已清理，原 APK 与系统设置已恢复。历史真机脚本 `bench_app/tool/run_drawcall_merge_v3.py` 见 `0686593d`。[原始数据与完整 SHA-256](raster_cache_auto_merge_v3_raw.json)

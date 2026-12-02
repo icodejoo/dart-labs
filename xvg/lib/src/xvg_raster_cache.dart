@@ -286,7 +286,7 @@ class _RenderRasterPaint extends RenderBox {
 const _tileBorder = 2.0;
 
 /// RGBA8 bytes per texel. / 每个 RGBA8 纹素的字节数。
-const _bytesPerPixel = 4;
+const xvgRasterBytesPerPixel = 4;
 
 /// Tolerates floating-point arithmetic in scene matrices. / 容忍场景矩阵的浮点误差。
 const _gridTolerance = 1e-7;
@@ -344,7 +344,7 @@ class _Tile {
 
   /// Resident RGBA8 bytes. / 驻留的 RGBA8 字节数。
   int get bytes =>
-      samples.width.toInt() * samples.height.toInt() * _bytesPerPixel;
+      samples.width.toInt() * samples.height.toInt() * xvgRasterBytesPerPixel;
 
   /// Whether this tile is used on screen in the current layer tree. / 当前图层树中该块是否在屏。
   bool get visible => grid.layer.attached && grid.visible.overlaps(core);
@@ -416,7 +416,7 @@ class _ImageGrid {
   late final bool tiled =
       extent.width > _wholeImageEdge ||
       extent.height > _wholeImageEdge ||
-      extent.width * extent.height * _bytesPerPixel > _wholeImageBytes;
+      extent.width * extent.height * xvgRasterBytesPerPixel > _wholeImageBytes;
 
   /// Uses larger cores on long, narrow content to reduce draw calls. / 狭长内容使用较大分块，以减少绘制调用。
   late final int tileEdge =
@@ -471,12 +471,17 @@ class _ImageGrid {
   int bytesNeeded(int limit) {
     if (visible.isEmpty) return 0;
     if (!tiled) {
-      return extent.width.toInt() * extent.height.toInt() * _bytesPerPixel;
+      return extent.width.toInt() *
+          extent.height.toInt() *
+          xvgRasterBytesPerPixel;
     }
     var bytes = 0;
     for (final cell in cells(visible)) {
       final samples = _samples(cell);
-      bytes += samples.width.toInt() * samples.height.toInt() * _bytesPerPixel;
+      bytes +=
+          samples.width.toInt() *
+          samples.height.toInt() *
+          xvgRasterBytesPerPixel;
       if (bytes > limit) break;
     }
     return bytes;
