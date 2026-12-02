@@ -200,3 +200,136 @@ frb_pde_ffi_dispatcher_sync
 - **为什么没走完"实测编译对比"流程**:这次在第一步摸底就拿到了确定性结论(`.symtab` 已不存在 → flag 必然零效果;必需符号占全集 15/25 → 上限 0.12%),继续跑一遍四 ABI 交叉编译只会得到一份和 `-Zno-unique-section-names` 一模一样的全零差值表,不产生新信息。本条记录里的所有符号数、段数、字节数均为上述 `llvm-nm` / `llvm-readelf` / `ls -l` 的真实输出,不含估算(唯一的估算是"约 600 字节"这个理论上限,已在文中标明算法)。
 - **产物状态**:`prebuilt/android/jniLibs/*/libxvg.so` 未重建、未改动,仍是 `optimize_for_size` 落地后的那组产物(arm64-v8a 491,384 / armeabi-v7a 338,856 / x86_64 548,792 / x86 572,968 字节,已用 `ls -l` 重新核对)。`MANIFEST.json` 无需 restage。
 - **结论**:候选项表里这一行更新为"已摸底,判定不做"。至此候选表三项全部有了终局结论,**暂无其他待验证候选项**;后续瘦身若还要继续,剩下的只有"砍功能/砍依赖/砍 32 位 ABI"这类产品级取舍(见 `doc/SIZE_OPTIMIZATION.md` 已排除区末尾几行),不再是加编译 flag 能解决的范畴。
+
+## CPU 预渲染自有代码瘦身（2026-12-02）
+
+改动前的 arm64 发布库为 804,648 B，`gzip -9 -n` 为 449,568 B。S1 只把 `resvg::render` 链接到旧基线，得到 746,800 B。两者的 57,848 B 文件差额还包含路径合并的删除和其他工作区改动，不能直接当作 CPU 预渲染胶水的字节数。
+
+用 `device-only.ps1` 的发布 flags、独立 `CARGO_TARGET_DIR` 和 `CARGO_PROFILE_RELEASE_STRIP=false` 交叉编译得到 1,403,016 B 的带符号 ELF，其中 `.text` 为 557,368 B。`cargo bloat --crates --split-std -n 0` 和 `cargo bloat --wide --split-std -n 0` 统计链接后的函数；下表沿用工具的归属和四舍五入，计量范围为 `.text`。
+
+| Crate | `.text` |
+|---|---:|
+| `usvg` | 101.0 KiB |
+| `tiny_skia` | 85.8 KiB |
+| 未归属 | 51.2 KiB |
+| `xvg` | 47.6 KiB |
+| `std` | 43.3 KiB |
+| `core` | 41.6 KiB |
+| `resvg` | 33.3 KiB |
+| `tiny_skia_path` | 24.9 KiB |
+| `roxmltree` | 21.4 KiB |
+| `tokio` | 18.9 KiB |
+| `svgtypes` | 16.0 KiB |
+| `alloc` | 11.5 KiB |
+| `imagesize` | 9.1 KiB |
+| `simplecss` | 7.8 KiB |
+| `flutter_rust_bridge` | 6.3 KiB |
+| `threadpool` | 5.0 KiB |
+| `hashbrown` | 4.8 KiB |
+| 其余单个 crate | ≤ 2.2 KiB |
+
+以下用 `llvm-nm --defined-only --demangle --print-size`，按 `.text` 地址去重后分组。直接符号按命名空间归属，间接符号根据具体类型和闭包归属，涵盖名称中带有该模块的单态化实例。全部模块合计与 `cargo bloat` 的 `xvg` 行口径不同。完全内联的函数随外层符号计数。
+
+| xvg 模块 | 直接符号（B） | 间接符号（B） |
+|---|---:|---:|
+| `raster.rs` | 708 | 9,044 |
+| `raster/android.rs` | 1,064 | 3,080 |
+| `raster/deferred.rs` | 272 | 36 |
+| `raster/buffer.rs` | 8 | 340 |
+| `raster/scratch.rs` | 1,280 | 0 |
+| `raster/window_buffer.rs` | 0 | 0 |
+| `api/raster.rs` | 0 | 1,840 |
+| `api/svg.rs` | 36,492 | 5,296 |
+| FRB 生成的编解码及分发 | 9,236 | 17,508 |
+| 其他 xvg 符号 | 0 | 0 |
+| 合计 | 49,060 | 37,144 |
+
+CPU 预渲染新增的符号可在依赖 crate 的名称中识别。下列数值与上表可能重叠，也包含部分仍被旧路径使用的通用实现。
+
+| 相关符号 | B | 归属说明 |
+|---|---:|---|
+| `std::fs` 目录遍历及文件读取 | 3,280 | Android 的进程线程目录、`comm` 和 CPU 最大频率；包括通用文件读取实现 |
+| `HashMap` / `RandomState` | 492 | `SurfaceBatch` 专用实例；旧解析器已使用哈希表和随机哈希状态 |
+| `Instant` 与到期队列 | 320 | 像素租约和 spare 到期相关的计时及队列实例 |
+| `thread::Builder` 派生的 CPU 线程实例 | 6,288 | 包括内联进线程闭包的队列循环；其中后者所在的函数体为 5,768 B |
+| `futures_channel::oneshot` / `alloc` | 364 | `SvgRasterDelivery` 专用的状态通知、引用计数及释放代码 |
+| FRB / Tokio / futures 的 CPU 相关实例 | 10,092 | CPU 作业的等待、准备入口和 opaque 类型相关的实例；独立于这些实例的通用运行时已存在 |
+| `fmt::Display` | 480 | CPU 路径使用的 I/O 错误和分配错误格式化函数；通用格式化代码也可能被共享 |
+
+优先减少解析与桥接的重复代码，以及 Android 文件枚举和 Surface 注册表带来的实例；渲染循环主体和延期释放的直接符号空间较小。
+
+| 独立试验 | arm64 原始体积（B） | `gzip -9 -n`（B） | 结果 |
+|---|---:|---:|---|
+| 向量解析复用准备入口的解析及栈保护 | 804,648 → 802,616 | 449,568 → 448,622 | 保留，−2,032 B |
+| 绑核目录扫描改用直接循环 | 802,616 → 801,752 | 448,622 → 448,163 | 保留，−864 B |
+| Surface 注册表改用按 ID 排序的 `Vec` | 801,752 → 801,208 | 448,163 → 447,952 | 保留，−544 B |
+| 校验错误到 API 边界再分配字符串 | 801,208 → 801,144 | 447,952 → 448,061 | 回退，仅省 64 B |
+
+## CPU 预渲染胶水瘦身第 2 轮（2026-12-02）
+
+第 1 轮后的 arm64 发布库为 801,208 B，`gzip -9 -n` 为 447,952 B。第 2 轮从独立目标目录构建带符号的对照，在临时源码副本中把 `SvgRasterJob::wait` 改成同步空桩，保留实际渲染线程和它的 oneshot 发送端。
+
+| 指标 | 原实现（B） | 同步空桩（B） | 最终版（B） |
+|---|---:|---:|---:|
+| ELF `.text` | 555,108 | 548,196 | 547,784 |
+| 符号名称含 `tokio::` 的函数 | 21,880 | 17,908 | 17,912 |
+| FRB 异步分发相关符号 | 3,356 | 0 | 0 |
+| futures oneshot 相关符号 | 480 | 508 | 120 |
+
+同步桩让 `.text` 减少 6,912 B，超过 4 KiB 的落地门槛。剩余 Tokio 符号来自 FRB 的默认运行时，oneshot 的少量符号仍随探针中保留的发送端链接。符号名称归属可能重叠，分项数字独立于 `.text` 的净差。
+
+最终版的 `Job::wait` 和预渲染 oneshot 实例均已移除。剩余 120 B 的 oneshot 符号归属 FRB 的 `Dart2RustMessageSse`。FRB 依赖特性沿用默认配置。
+
+采用方案 A。工作线程发布原子状态，Dart 只在前台实际参与合成的帧读取一次，状态仍为待完成时才请求下一帧。正常路径同步领取像素，原有的租约过期重提交流程继续生效。`parse_svg_async` 等普通桥接调用继续使用 FRB 线程池。
+
+| 独立试验 | arm64 原始体积（B） | `gzip -9 -n`（B） | 结果 |
+|---|---:|---:|---|
+| 用可见帧轮询替换异步 `wait()` 及其 oneshot | 801,208 → 789,928 | 447,952 → 442,375 | 保留，−11,280 B |
+| 向量回退和光栅线程共用大栈启动函数 | 789,928 → 790,312 | 442,375 → 442,321 | 回退，原始体积 +384 B |
+
+线程试验只共用启动函数，让两项工作各在线程上运行，避免向量回退受光栅队列阻塞。回退试验后向量回退继续使用原来的独立大栈线程。
+
+三星 SM-A566B（Impeller Vulkan，120 Hz）完成 web-543/104 dp 和 web-544/360 dp 各 5 对，CPU 组掉帧间隔均为 0，RGBA 与上一轮使用的参考逐字节一致。3 秒空闲窗口中，已显示 SVG 与空白对照均为 0 帧和 0 次轮询。10 对的 CPU 组中，8 对的单次 FRB 轮询峰值为 53–96 µs，其余两对为 464 µs 和 1,358 µs。
+
+## FRB 默认初始化与 feature 裁剪（2026-12-02）
+
+`init_app()` 原先调用 `setup_default_user_utils()`，会安装 `PanicBacktrace::setup()` 的回溯钩子、设置默认的 `RUST_BACKTRACE=1`，并在 Android 安装日志器。发布版使用 `-Cpanic=immediate-abort`，panic 直接终止进程，无法执行这个钩子。在第 2 轮改用轮询后，现有 Rust API 也没有 `async fn`，FRB 默认 handler 仍会在初始化时创建 Tokio runtime。
+
+第一步保留 FRB init 入口并清空函数体。开发构建的回溯由进程原本的 `RUST_BACKTRACE` 设置控制，FRB 附加的回溯钩子和平台日志初始化随调用移除。WebAssembly 继续单独启用 FRB `wasm-start` 的启动钩子。
+
+| feature | 取舍与依据 |
+|---|---|
+| `thread-pool` | 保留，`wrap_normal` 用它分发源解析、准备等普通 Rust 函数。 |
+| `rust-async` | 保留 FRB 2.13 的 `RustAutoOpaqueInner`、`Lockable` 和同步读写锁。直接关闭时，生成绑定还会因为 `frb_generated_boilerplate!` 无条件展开自动不透明类型宏而无法编译。由自定义 handler 继续使用 FRB 的 `SimpleExecutor`，原生 Tokio runtime 在真正提交 Rust async 作业时才创建。 |
+| `dart-opaque` | API 与生成的 Dart 代码没有 `DartOpaque`。生成的 `frb_dart_fn_deliver_output` 仍固定调用 handler 的 `dart_fn_handle_output`，故保留导出并释放未匹配的 SSE 消息。普通 Rust→Dart 结果仍通过原有端口发送。 |
+| `portable-atomic` | 关闭，armv7、i686 和 wasm32 的目标配置均提供 FRB 所需的标准 64 位原子类型。 |
+| `anyhow` | 关闭 FRB feature，生成绑定使用 `String` 错误。`allo-isolate` 仍传递依赖 `anyhow`，最终库没有匹配的 `.text` 符号。 |
+| `log` / `user-utils` | 关闭 FRB feature。SVG 依赖图仍含 `log`，最终库没有匹配的 `.text` 符号。 |
+| `wasm-start` | 在 `cfg(target_family = "wasm")` 依赖表中开启，保留 Web 启动钩子。 |
+
+| 发布构建试验 | arm64 原始体积（B） | `gzip -9 -n`（B） | 结果 |
+|---|---:|---:|---|
+| 清空 `init_app()` | 789,928 → 737,704 | 442,375 → 415,604 | 保留，−52,224 B |
+| 缩减默认 feature 并按需启动 Tokio runtime | 737,704 → 697,816 | 415,604 → 393,805 | 保留，−39,888 B |
+
+带符号的 arm64 ELF 用 `llvm-nm` 与 `llvm-readelf` 比对。按 `.text` 内匹配名称的地址去重，类别之间可能重叠。
+
+| 符号范围 | 第 2 轮基线（B） | 清空 init（B） | 最终（B） |
+|---|---:|---:|---:|
+| ELF `.text` | 547,784 | 513,876 | 485,864 |
+| libunwind | 15,240 | 0 | 0 |
+| std backtrace | 1,392 | 316 | 316 |
+| FRB `PanicBacktrace` 与 panic hook | 364 | 200 | 232 |
+| `android_logger` | 2,836 | 0 | 0 |
+| `log` | 1,600 | 0 | 0 |
+| Tokio | 17,912 | 17,976 | 5,208 |
+| `futures*` | 120 | 148 | 0 |
+| `threadpool` | 8,508 | 7,912 | 7,976 |
+| `allo-isolate` | 532 | 532 | 796 |
+| FRB 类型及函数相关符号 | 16,132 | 15,052 | 8,012 |
+
+最终库没有原生 Tokio 工作线程启动或 FRB 回溯钩子安装、回溯捕获符号。Tokio 余量包括不透明句柄锁的信号量、阻塞等待和 TLS 上下文，以及这些类型的析构。FRB 的普通任务分发、SSE 编解码、句柄所有权和 Dart 端口通信仍在使用。`PanicBacktrace::take_last` 与 std backtrace 的少量析构由框架的错误传递路径保留。清空 init 时，ELF 的动态依赖表也移除了 `liblog.so` 和 `libdl.so`。
+
+Windows 重编后的 DLL 通过 2,131 项 Flutter 测试，其中 6 项实际对照原生像素，另有 9 项跳过。Rust 通过 128 项、忽略 3 项，新增单测确认同步初始化与异步 runtime 按需启动。Native/Web 绑定一致，`cargo check` 通过 wasm32、Linux x86_64 musl、macOS x86_64 和 iOS arm64，iOS 使用本机 Rust 源码交叉检查。
+
+三星 SM-A566B（Vulkan，120 Hz）的两组各 5 对均与第 2 轮 RGBA 逐字节一致，有图与空白的 3 秒空闲窗口均为 0 帧、0 次轮询。卸载取消了 1 个作业，重新挂载和前后台恢复均提交了纹理，系统低内存通知抵达 Rust，前后台和低内存检查期间进程均未重启。

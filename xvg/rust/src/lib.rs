@@ -1,4 +1,5 @@
 pub mod api;
+mod frb_handler;
 #[cfg(not(target_family = "wasm"))]
 mod raster;
 #[cfg_attr(target_family = "wasm", path = "frb_generated_web.rs")]

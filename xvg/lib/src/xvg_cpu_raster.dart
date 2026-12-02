@@ -247,7 +247,8 @@ class XvgCpuRasterView extends StatefulWidget {
 }
 
 /// Owns the currently displayed image, replacement and native jobs. / 持有当前图像、替换图像及原生作业。
-class _XvgCpuRasterViewState extends State<XvgCpuRasterView> {
+class _XvgCpuRasterViewState extends State<XvgCpuRasterView>
+    with WidgetsBindingObserver {
   /// Notifies the render object of paint-only changes. / 向渲染对象通知纯重绘变动。
   final _RasterPaintState _paint = _RasterPaintState();
 
@@ -281,11 +282,20 @@ class _XvgCpuRasterViewState extends State<XvgCpuRasterView> {
   /// Releases the presentation lease if frame callbacks stop during pause. / 暂停导致帧回调停止时归还呈现租约。
   Timer? _presentationTimer;
 
-  /// Starts observing native cache pressure. / 开始观察原生缓存的内存压力。
+  /// Starts observing lifecycle and native cache pressure. / 开始观察应用生命周期及原生缓存的内存压力。
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _RasterMemoryObserver.instance;
+  }
+
+  /// Requests a visible frame for pending work when the app resumes. / 应用回到前台时为待完成作业请求可见帧。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _work?.delivery != null) {
+      SchedulerBinding.instance.ensureVisualUpdate();
+    }
   }
 
   /// Starts a replacement source while preserving the displayed frame. / 启动新源并保留正在显示的帧。
@@ -304,6 +314,7 @@ class _XvgCpuRasterViewState extends State<XvgCpuRasterView> {
   /// Releases view-owned resources on unmount. / 卸载时释放视图持有的资源。
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _settle?.cancel();
     _releasePresentation();
     _work?.cancel();
@@ -338,6 +349,16 @@ class _XvgCpuRasterViewState extends State<XvgCpuRasterView> {
 
   /// Accepts the latest extent without mutating widgets during composition. / 接收最新尺寸，避免在合成期间改变组件。
   void _observe(XvgRasterPlan pixels) {
+    final work = _work;
+    final scheduler = SchedulerBinding.instance;
+    if (work != null &&
+        work.delivery != null &&
+        !work.pollScheduled &&
+        scheduler.schedulerPhase == SchedulerPhase.persistentCallbacks &&
+        _canPoll) {
+      work.pollScheduled = true;
+      scheduler.addPostFrameCallback((_) => _poll(work));
+    }
     if (_observed == pixels && !_sourceChanged) return;
     _observed = pixels;
     if (_observing) return;
@@ -346,6 +367,37 @@ class _XvgCpuRasterViewState extends State<XvgCpuRasterView> {
       _observing = false;
       if (mounted) _selectResolution(_observed!);
     });
+  }
+
+  /// Checks whether the foreground app can advance raster work. / 检查前台应用是否能推进位图作业。
+  bool get _canPoll {
+    final scheduler = SchedulerBinding.instance;
+    final lifecycle = scheduler.lifecycleState;
+    return scheduler.framesEnabled &&
+        (lifecycle == null || lifecycle == AppLifecycleState.resumed);
+  }
+
+  /// Reads one status after this view participates in a frame. / 当前视图参与一帧合成后读取一次状态。
+  void _poll(_RasterWork work) {
+    work.pollScheduled = false;
+    final delivery = work.delivery;
+    if (delivery == null || !_canPoll) return;
+    try {
+      final job = work.job!;
+      final status = job.poll();
+      if (status == null) {
+        SchedulerBinding.instance.ensureVisualUpdate();
+        return;
+      }
+      if (status.failed) {
+        throw StateError(job.takeError() ?? 'SVG raster job failed');
+      }
+      work.delivery = null;
+      delivery.complete(status);
+    } catch (error, stack) {
+      work.delivery = null;
+      delivery.completeError(error, stack);
+    }
   }
 
   /// Displays arrivals immediately and debounces changes outside the reuse range. / 首张就绪立即显示，超出复用范围的变化等停稳再处理。
@@ -471,7 +523,10 @@ class _XvgCpuRasterViewState extends State<XvgCpuRasterView> {
         pinRasterThread: android && XvgCpuRaster.pinAndroidRasterThread,
       );
       work.job = job;
-      final delivery = await job.wait();
+      final completion = work.delivery = Completer<SvgRasterDelivery?>();
+      if (_canPoll) SchedulerBinding.instance.ensureVisualUpdate();
+      final delivery = await completion.future;
+      if (delivery == null || work.cancelled) return;
       final pixels = delivery.ready ? job.claim() : null;
       if (pixels != null) {
         try {
@@ -673,6 +728,12 @@ class _RasterWork {
   /// Native task after submission. / 已提交的原生作业。
   SvgRasterJob? job;
 
+  /// Completes after a visible frame reports a result or this work is cancelled. / 可见帧收到结果或作业被取消时完成。
+  Completer<SvgRasterDelivery?>? delivery;
+
+  /// Set once a composed frame has scheduled this work's status read. / 当前合成帧已为此作业安排状态读取时置位。
+  bool pollScheduled = false;
+
   /// Texture frame associated with this request, if available. / 此请求对应的纹理帧。
   _RasterFrame? frame;
 
@@ -683,6 +744,8 @@ class _RasterWork {
   void cancel() {
     if (cancelled) return;
     stopped.complete();
+    delivery?.complete(null);
+    delivery = null;
     XvgRasterUploadGate.instance.finish(this);
     job?.cancel();
   }

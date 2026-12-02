@@ -55,36 +55,43 @@ class _SurfaceObserver extends BaseHandler {
   /// Counts requests cancelled by the widget. / 统计由组件取消的原生请求。
   int cancellations = 0;
 
+  /// Counts UI-side status reads. / 记录 UI 线程的状态读取次数。
+  int polls = 0;
+
+  /// Longest bridge call for a status read in the active window. / 当前窗口内耗时最长的状态读取桥接调用。
+  int pollPeakUs = 0;
+
   /// Measures bridge calls and observes the native job lifecycle. / 测量桥接调用并观察原生作业生命周期。
   @override
   S executeSync<S, E extends Object, W>(SyncTask<S, E, W> task) {
     final start = Timeline.now;
     final result = super.executeSync(task);
-    segment?.call(Timeline.now - start);
+    final elapsed = Timeline.now - start;
+    segment?.call(elapsed);
     switch (task.constMeta.debugName) {
       case 'SvgRasterSource_start':
         mapping = task.argMap['mapping'] as SvgRasterMapping;
         submitted?.call();
       case 'SvgRasterJob_cancel':
         cancellations++;
+      case 'SvgRasterJob_poll':
+        polls++;
+        pollPeakUs = math.max(pollPeakUs, elapsed);
+        if (result is SvgRasterDelivery && result.posted) {
+          if (result.cacheHit) replays++;
+          posted?.call(Timeline.now);
+        }
     }
     return result;
   }
 
-  /// Forwards all tasks and records successful Surface completion. / 转发所有作业并记录成功提交时点。
+  /// Measures asynchronous bridge submissions. / 记录异步桥接任务提交耗时。
   @override
   Future<S> executeNormal<S, E extends Object>(NormalTask<S, E> task) {
     final start = Timeline.now;
     final result = super.executeNormal(task);
     segment?.call(Timeline.now - start);
-    if (task.constMeta.debugName != 'SvgRasterJob_wait') return result;
-    return result.then((value) {
-      if (value is SvgRasterDelivery && value.posted) {
-        if (value.cacheHit) replays++;
-        posted?.call(Timeline.now);
-      }
-      return value;
-    });
+    return result;
   }
 }
 
@@ -221,9 +228,50 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
       for (final row in cases) {
         pixels.add(await _verifyPixels(row));
       }
-      _write('results.json', {'pairs': _results, 'pixels': pixels});
+      _motion.stop();
+      final idle = {
+        'svg': await _idle(cases.first, true),
+        'control': await _idle(cases.first, false),
+      };
+      _write('results.json', {
+        'pairs': _results,
+        'pixels': pixels,
+        'idle': idle,
+      });
     } catch (error, stack) {
       File(_errorFile).writeAsStringSync('$error\n$stack');
+    }
+  }
+
+  /// Counts idle frames and polls in a settled scene with or without SVG. / 统计稳定场景有图或空白时的空闲帧与轮询次数。
+  Future<Map<String, int>> _idle(Map<String, dynamic> row, bool showSvg) async {
+    final posted = Completer<void>();
+    final previous = widget.observer.posted;
+    widget.observer.posted = (_) {
+      if (!posted.isCompleted) posted.complete();
+    };
+    try {
+      setState(() {
+        _art = row;
+        _showSvg = showSvg;
+      });
+      if (showSvg) await posted.future.timeout(_window);
+      await SchedulerBinding.instance.endOfFrame;
+      await Future<void>.delayed(_reportDelay);
+      _frames.clear();
+      final start = Timeline.now;
+      final polls = widget.observer.polls;
+      await Future<void>.delayed(_window + _reportDelay);
+      final end = start + _window.inMicroseconds;
+      return {
+        'frames': _frames.where((frame) {
+          final build = frame.timestampInMicroseconds(FramePhase.buildStart);
+          return build >= start && build < end;
+        }).length,
+        'polls': widget.observer.polls - polls,
+      };
+    } finally {
+      widget.observer.posted = previous;
     }
   }
 
@@ -292,6 +340,8 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
     _ticks.clear();
     _postUs = null;
     _uiBridgePeak = 0;
+    final pollsBefore = widget.observer.polls;
+    widget.observer.pollPeakUs = 0;
     final refresh = View.of(context).display.refreshRate;
     final start = Timeline.now;
     _scoring = true;
@@ -331,6 +381,8 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
       'uiMaxUs': math.max(peak, _uiBridgePeak),
       'uiFramePeakUs': peak,
       'uiBridgePeakUs': _uiBridgePeak,
+      'polls': widget.observer.polls - pollsBefore,
+      'pollPeakUs': widget.observer.pollPeakUs,
       'gapSlots': gaps,
       'refreshHz': refresh,
       'firstFrameAfterPostUs': firstFrame == null
@@ -363,8 +415,18 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
         pinRasterThread: false,
       );
       try {
-        if (!(await job.wait()).ready)
+        final wait = Stopwatch()..start();
+        var delivery = job.poll();
+        while (delivery == null) {
+          if (wait.elapsed > _window) {
+            throw StateError('Reference raster did not finish');
+          }
+          await Future<void>.delayed(_reportDelay);
+          delivery = job.poll();
+        }
+        if (!delivery.ready) {
           throw StateError('Reference raster was not ready');
+        }
         final pixels = job.claim()!;
         try {
           final bytes = xvgRasterBytes(pixels.address(), 0, length);

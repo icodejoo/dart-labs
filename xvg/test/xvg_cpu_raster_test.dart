@@ -217,7 +217,20 @@ void main() {
               pinRasterThread: false,
             );
             try {
-              expect((await job.wait()).ready, isTrue);
+              final wait = Stopwatch()..start();
+              var delivery = job.poll();
+              while (delivery == null) {
+                if (wait.elapsed > const Duration(seconds: 10)) {
+                  fail('Native raster did not finish');
+                }
+                await Future<void>.delayed(const Duration(milliseconds: 1));
+                delivery = job.poll();
+              }
+              expect(
+                delivery.ready,
+                isTrue,
+                reason: delivery.failed ? job.takeError() : null,
+              );
               final pixels = job.claim()!;
               try {
                 final expected = ZLibCodec().decode(

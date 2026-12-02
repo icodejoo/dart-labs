@@ -153,6 +153,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SvgPattern dco_decode_box_autoadd_svg_pattern(dynamic raw);
 
   @protected
+  SvgRasterDelivery dco_decode_box_autoadd_svg_raster_delivery(dynamic raw);
+
+  @protected
   SvgRasterMapping dco_decode_box_autoadd_svg_raster_mapping(dynamic raw);
 
   @protected
@@ -201,6 +204,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SvgPath> dco_decode_list_svg_path(dynamic raw);
 
   @protected
+  String? dco_decode_opt_String(dynamic raw);
+
+  @protected
   SvgRasterPixels?
   dco_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
     dynamic raw,
@@ -232,6 +238,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SvgPattern? dco_decode_opt_box_autoadd_svg_pattern(dynamic raw);
+
+  @protected
+  SvgRasterDelivery? dco_decode_opt_box_autoadd_svg_raster_delivery(
+    dynamic raw,
+  );
 
   @protected
   SvgScene? dco_decode_opt_box_autoadd_svg_scene(dynamic raw);
@@ -444,6 +455,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SvgPattern sse_decode_box_autoadd_svg_pattern(SseDeserializer deserializer);
 
   @protected
+  SvgRasterDelivery sse_decode_box_autoadd_svg_raster_delivery(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SvgRasterMapping sse_decode_box_autoadd_svg_raster_mapping(
     SseDeserializer deserializer,
   );
@@ -500,6 +516,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SvgPath> sse_decode_list_svg_path(SseDeserializer deserializer);
 
   @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
   SvgRasterPixels?
   sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
     SseDeserializer deserializer,
@@ -539,6 +558,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SvgPattern? sse_decode_opt_box_autoadd_svg_pattern(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterDelivery? sse_decode_opt_box_autoadd_svg_raster_delivery(
     SseDeserializer deserializer,
   );
 
@@ -788,6 +812,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_svg_raster_delivery(
+    SvgRasterDelivery self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_svg_raster_mapping(
     SvgRasterMapping self,
     SseSerializer serializer,
@@ -863,6 +893,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_svg_path(List<SvgPath> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
   void
   sse_encode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
     SvgRasterPixels? self,
@@ -915,6 +948,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_svg_pattern(
     SvgPattern? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_svg_raster_delivery(
+    SvgRasterDelivery? self,
     SseSerializer serializer,
   );
 

@@ -22,6 +22,7 @@ keywords: CPU 预渲染, cpu prerender, resvg, tiny-skia, 外部纹理, SurfaceP
 1. **分流**：原生平台的静态 SVG，复杂度达到现有门槛（`xvgRasterMinPaths` / `xvgRasterMinPoints`）的走 CPU 预渲染；其余走现有 GPU 路径。含内嵌位图等 CPU 路径暂不支持的内容时退回 GPU 路径（具体范围由实现时的体积实测决定）。
 2. **CPU 预渲染的做法**（全部来自实测有效项）：
    - Rust 自有线程渲染，`nice 10`，单 worker、24 MiB 在途输出预算、超出排队；
+   - 原生作业发布原子完成状态，Dart 只在应用前台且图层参与合成时每帧读取一次，像素租约到期无法领取时按当前尺寸重新提交。
    - 输出缓冲由 Rust 分配并复用，Dart 用外部指针读取，不进 Dart 堆（避免同 isolate group 的 GC 安全点停住主线程）；
    - 大块临时内存推迟到光栅化结束后再释放，释放时对整页 `MADV_DONTNEED`；
    - 上传：Android 用 `SurfaceProducer` 外部纹理，由 Rust 线程直接写 Surface，主线程不拷贝像素；其他平台按 256 KiB 条带、每帧最多上传一条；

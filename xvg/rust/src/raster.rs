@@ -1,10 +1,9 @@
 //! Native static raster scheduling and ownership. / 原生静态预渲染调度与所有权。
 
 use crate::api::raster::{SvgRasterDelivery, SvgRasterMapping, SvgRasterPixels, SvgRasterSource};
-use flutter_rust_bridge::for_generated::futures::channel::oneshot;
 use resvg::tiny_skia::{PixmapMut, Transform, BYTES_PER_PIXEL};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -51,8 +50,16 @@ fn take_spare(
     }
     None
 }
-/// Status notification without a pixel owner. / 不持有像素的完成通知。
-type Delivery = Result<SvgRasterDelivery, String>;
+/// Work ended without a pixel lease or a Surface post. / 作业已结束，无像素租约或 Surface 提交。
+const DISCARDED: u8 = 1;
+/// An output lease is ready to claim. / 像素租约可以领取。
+const READY: u8 = 1 << 1;
+/// The worker posted all surfaces. / 工作线程已提交全部 Surface。
+const POSTED: u8 = 1 << 2;
+/// The worker reused cached pixels. / 工作线程复用了缓存像素。
+const CACHE_HIT: u8 = 1 << 3;
+/// The worker recorded a raster failure. / 工作线程记录了光栅化失败。
+const FAILED: u8 = 1 << 4;
 
 /// A lease awaiting synchronous claim. / 等待同步领取的租约。
 type PendingPixels = (Instant, Pixels);
@@ -64,30 +71,41 @@ struct Control {
     cancelled: AtomicBool,
     /// Worker-owned output until Dart takes it. / Dart 领取前由原生作业持有的输出。
     pixels: Mutex<Option<PendingPixels>>,
+    /// Status read by Dart without locking. / Dart 无锁读取的状态。
+    status: AtomicU8,
+    /// Error detail, accessed only after failure. / 仅在失败后读取的错误详情。
+    error: Mutex<Option<String>>,
     /// Pin held until presentation or cancellation. / 持有至呈现或取消的绑核租约。
     #[cfg(target_os = "android")]
     affinity: Mutex<Option<android::AffinityLease>>,
 }
 
-/// Cancellable handle and its one-shot notification. / 可取消的句柄及其一次性通知。
+/// Cancellable handle with an atomic completion status. / 持有原子完成状态的可取消句柄。
 pub(crate) struct Job {
     /// Shared worker. / 共享工作线程。
     worker: Arc<Worker>,
     /// Associated request state. / 对应的请求状态。
     control: Arc<Control>,
-    /// Completion receiver. / 完成接收端。
-    ready: Mutex<Option<oneshot::Receiver<Delivery>>>,
 }
 
 impl Job {
-    /// Receives just the ready status. / 只接收就绪状态。
-    pub(crate) async fn wait(&self) -> Delivery {
-        let channel = self.ready.lock().unwrap().take();
-        match channel {
-            Some(channel) => channel.await.unwrap_or_else(|_| Ok(discarded())),
-            None if self.control.cancelled.load(Ordering::Acquire) => Ok(discarded()),
-            None => Err("SVG raster status already received".into()),
+    /// Reads completion without waiting, locking or taking the pixel lease. / 无需等待或加锁即可读取完成状态，像素租约仍由作业持有。
+    pub(crate) fn poll(&self) -> Option<SvgRasterDelivery> {
+        if self.control.cancelled.load(Ordering::Acquire) {
+            return Some(discarded());
         }
+        let status = self.control.status.load(Ordering::Acquire);
+        (status != 0).then_some(SvgRasterDelivery {
+            ready: status & READY == READY,
+            posted: status & POSTED == POSTED,
+            cache_hit: status & CACHE_HIT == CACHE_HIT,
+            failed: status & FAILED == FAILED,
+        })
+    }
+
+    /// Takes error details after a failed completion. / 领取失败作业的错误详情。
+    pub(crate) fn take_error(&self) -> Option<String> {
+        self.control.error.lock().unwrap().take()
     }
 
     /// Claims pixels while the job still owns a live lease. / 在作业仍持有有效租约时领取像素。
@@ -111,7 +129,7 @@ impl Job {
         drop(removed);
         let pixels = self.control.pixels.lock().unwrap().take();
         drop(pixels);
-        self.ready.lock().unwrap().take();
+        self.control.error.lock().unwrap().take();
         self.worker.changed.notify_one();
         #[cfg(target_os = "android")]
         self.presented();
@@ -166,9 +184,8 @@ struct Request {
     /// Pixel mapping and validated byte count. / 像素映射及已校验的字节数。
     mapping: SvgRasterMapping,
     bytes: usize,
-    /// Lifetime of the consumer and notification. / 消费者生命周期及完成通知。
+    /// Lifetime and completion state of the consumer. / 消费者生命周期及完成状态。
     control: Arc<Control>,
-    result: oneshot::Sender<Delivery>,
     /// Optional native surfaces, validated band length and affinity flag. / 可选原生 Surface、已校验的条带字节数与绑核开关。
     #[cfg(target_os = "android")]
     target: Option<(Arc<android::SurfaceBatch>, usize, bool)>,
@@ -296,14 +313,12 @@ pub(crate) fn submit(
         .as_ref()
         .map_err(Clone::clone)?;
     let control = Arc::new(Control::default());
-    let (result, ready) = oneshot::channel();
     worker.state.lock().unwrap().pending.push_back(Request {
         tree: source.tree.clone(),
         viewport: source.viewport,
         mapping,
         bytes,
         control: control.clone(),
-        result,
         #[cfg(target_os = "android")]
         target,
     });
@@ -311,7 +326,6 @@ pub(crate) fn submit(
     Ok(Job {
         worker: worker.clone(),
         control,
-        ready: Mutex::new(Some(ready)),
     })
 }
 
@@ -386,38 +400,31 @@ impl Worker {
                 reserved: request.bytes,
             };
             let outcome = self.render(&request, &mut cache, &mut spare, &mut pixels);
-            let result = match outcome {
+            let status = match outcome {
                 Ok((posted, cache_hit)) if !request.control.cancelled.load(Ordering::Acquire) => {
+                    let cache = if cache_hit { CACHE_HIT } else { 0 };
                     if let Some(posted) = posted {
-                        Ok(SvgRasterDelivery {
-                            ready: false,
-                            posted,
-                            cache_hit,
-                        })
+                        (if posted { POSTED } else { DISCARDED }) | cache
                     } else {
                         let mut result = request.control.pixels.lock().unwrap();
                         if request.control.cancelled.load(Ordering::Acquire) {
-                            Ok(discarded())
+                            DISCARDED
                         } else {
                             let deadline = Instant::now() + CLAIM_TIMEOUT;
                             *result = Some((deadline, pixels));
                             expirations.push_back((deadline, Arc::downgrade(&request.control)));
-                            Ok(SvgRasterDelivery {
-                                ready: true,
-                                posted: false,
-                                cache_hit,
-                            })
+                            READY | cache
                         }
                     }
                 }
-                _ if request.control.cancelled.load(Ordering::Acquire) => Ok(discarded()),
-                Err(error) => Err(error),
-                _ => Ok(discarded()),
+                _ if request.control.cancelled.load(Ordering::Acquire) => DISCARDED,
+                Err(error) => {
+                    *request.control.error.lock().unwrap() = Some(error);
+                    FAILED
+                }
+                _ => DISCARDED,
             };
-            if request.result.send(result).is_err() {
-                let pixels = request.control.pixels.lock().unwrap().take();
-                drop(pixels);
-            }
+            request.control.status.store(status, Ordering::Release);
         }
     }
 
@@ -548,12 +555,13 @@ fn pixel_limits(origin: f64, span: f64, extent: u32) -> (usize, usize) {
     (limit(origin), limit(origin + span))
 }
 
-/// Completion status when the consumer cancelled or the destination vanished. / 取消或目标消失时的完成状态。
+/// Completion status after cancellation. / 作业取消后的完成状态。
 fn discarded() -> SvgRasterDelivery {
     SvgRasterDelivery {
         ready: false,
         posted: false,
         cache_hit: false,
+        failed: false,
     }
 }
 
@@ -592,7 +600,6 @@ fn lower_priority() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flutter_rust_bridge::for_generated::futures::executor::block_on;
 
     /// Serializes tests of the process-wide worker. / 串行运行进程级工作线程用例。
     static SERIAL: Mutex<()> = Mutex::new(());
@@ -621,9 +628,22 @@ mod tests {
         }
     }
 
+    /// Observes completion with a bounded wait in native tests. / 在原生单测中限时等待完成状态。
+    fn wait_for_delivery(job: &Job) -> SvgRasterDelivery {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(delivery) = job.poll() {
+                assert!(!delivery.failed, "{:?}", job.take_error());
+                return delivery;
+            }
+            assert!(Instant::now() < deadline, "SVG raster job did not finish");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// Completes a request and claims the actual native output. / 完成请求并领取真实的原生输出。
     fn pixels(job: &Job) -> SvgRasterPixels {
-        assert!(block_on(job.wait()).unwrap().ready);
+        assert!(wait_for_delivery(job).ready);
         job.claim().unwrap()
     }
 
@@ -634,7 +654,7 @@ mod tests {
         let svg = source(SOURCE);
         let big = mapping(LARGE_SIDE, LARGE_SIDE);
         let abandoned = submit(&svg, big, 0, 0, false).unwrap();
-        assert!(block_on(abandoned.wait()).unwrap().ready);
+        assert!(wait_for_delivery(&abandoned).ready);
         let following = submit(&svg, big, 0, 0, false).unwrap();
         assert_eq!(following.worker.state.lock().unwrap().pending.len(), 1);
         let next = pixels(&following);
@@ -642,7 +662,7 @@ mod tests {
         assert!(following.claim().is_none());
         drop(next);
         let cancelled = submit(&svg, big, 0, 0, false).unwrap();
-        assert!(block_on(cancelled.wait()).unwrap().ready);
+        assert!(wait_for_delivery(&cancelled).ready);
         drop(cancelled);
         assert_eq!(following.worker.state.lock().unwrap().used, 0);
     }
@@ -657,8 +677,27 @@ mod tests {
         let lease = pixels(&first);
         let next = submit(&svg, extent, 0, 0, false).unwrap();
         assert_eq!(first.worker.state.lock().unwrap().pending.len(), 1);
+        assert!(next.poll().is_none());
         drop(lease);
         assert!(!pixels(&next).buffer.bytes().is_empty());
+    }
+
+    /// Reports a queued cancellation while the output budget is still occupied. / 输出预算仍被占用时立即报告排队作业已取消。
+    #[test]
+    fn poll_reports_queued_cancellation_without_waiting_for_pixels() {
+        let _lock = SERIAL.lock().unwrap();
+        let svg = source(SOURCE);
+        let extent = mapping(LARGE_SIDE, LARGE_SIDE);
+        let first = submit(&svg, extent, 0, 0, false).unwrap();
+        let lease = pixels(&first);
+        let queued = submit(&svg, extent, 0, 0, false).unwrap();
+        assert!(queued.poll().is_none());
+        queued.cancel();
+        let cancelled = queued.poll().unwrap();
+        assert!(!cancelled.ready && !cancelled.posted && !cancelled.failed);
+        assert!(queued.claim().is_none());
+        assert!(queued.worker.state.lock().unwrap().pending.is_empty());
+        drop(lease);
     }
 
     /// Verifies cache identity, byte content and trim invalidation. / 核验缓存标识、字节内容以及低内存失效。
@@ -668,10 +707,11 @@ mod tests {
         let svg = source(SOURCE);
         let extent = mapping(2, 1);
         let first = submit(&svg, extent, 0, 0, false).unwrap();
-        assert!(!block_on(first.wait()).unwrap().cache_hit);
+        assert!(!wait_for_delivery(&first).cache_hit);
         let first = first.claim().unwrap();
         let second = submit(&svg, extent, 0, 0, false).unwrap();
-        assert!(block_on(second.wait()).unwrap().cache_hit);
+        assert!(wait_for_delivery(&second).cache_hit);
+        assert!(second.poll().unwrap().ready);
         let second = second.claim().unwrap();
         assert_eq!(first.buffer.bytes(), second.buffer.bytes());
         assert_eq!(
@@ -680,7 +720,7 @@ mod tests {
         );
         trim();
         let third = submit(&svg, extent, 0, 0, false).unwrap();
-        assert!(!block_on(third.wait()).unwrap().cache_hit);
+        assert!(!wait_for_delivery(&third).cache_hit);
         assert_ne!(
             first.buffer.bytes().as_ptr(),
             third.claim().unwrap().buffer.bytes().as_ptr()

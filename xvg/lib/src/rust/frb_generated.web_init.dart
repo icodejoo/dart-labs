@@ -71,7 +71,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1204985255;
+  int get rustContentHash => -1283582874;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -101,11 +101,13 @@ abstract class RustLibApi extends BaseApi {
     required SvgRasterJob that,
   });
 
-  void crateApiRasterSvgRasterJobPresented({required SvgRasterJob that});
-
-  Future<SvgRasterDelivery> crateApiRasterSvgRasterJobWait({
+  SvgRasterDelivery? crateApiRasterSvgRasterJobPoll({
     required SvgRasterJob that,
   });
+
+  void crateApiRasterSvgRasterJobPresented({required SvgRasterJob that});
+
+  String? crateApiRasterSvgRasterJobTakeError({required SvgRasterJob that});
 
   BigInt crateApiRasterSvgRasterPixelsAddress({required SvgRasterPixels that});
 
@@ -331,7 +333,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "SvgRasterJob_claim", argNames: ["that"]);
 
   @override
-  void crateApiRasterSvgRasterJobPresented({required SvgRasterJob that}) {
+  SvgRasterDelivery? crateApiRasterSvgRasterJobPoll({
+    required SvgRasterJob that,
+  }) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
@@ -341,6 +345,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             serializer,
           );
           return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_opt_box_autoadd_svg_raster_delivery,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiRasterSvgRasterJobPollConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRasterSvgRasterJobPollConstMeta =>
+      const TaskConstMeta(debugName: "SvgRasterJob_poll", argNames: ["that"]);
+
+  @override
+  void crateApiRasterSvgRasterJobPresented({required SvgRasterJob that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -360,37 +390,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<SvgRasterDelivery> crateApiRasterSvgRasterJobWait({
-    required SvgRasterJob that,
-  }) {
-    return handler.executeNormal(
-      NormalTask(
-        callFfi: (port_) {
+  String? crateApiRasterSvgRasterJobTakeError({required SvgRasterJob that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
             that,
             serializer,
           );
-          pdeCallFfi(
-            generalizedFrbRustBinding,
-            serializer,
-            funcId: 6,
-            port: port_,
-          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_svg_raster_delivery,
-          decodeErrorData: sse_decode_String,
+          decodeSuccessData: sse_decode_opt_String,
+          decodeErrorData: null,
         ),
-        constMeta: kCrateApiRasterSvgRasterJobWaitConstMeta,
+        constMeta: kCrateApiRasterSvgRasterJobTakeErrorConstMeta,
         argValues: [that],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiRasterSvgRasterJobWaitConstMeta =>
-      const TaskConstMeta(debugName: "SvgRasterJob_wait", argNames: ["that"]);
+  TaskConstMeta get kCrateApiRasterSvgRasterJobTakeErrorConstMeta =>
+      const TaskConstMeta(
+        debugName: "SvgRasterJob_take_error",
+        argNames: ["that"],
+      );
 
   @override
   BigInt crateApiRasterSvgRasterPixelsAddress({required SvgRasterPixels that}) {
@@ -402,7 +428,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             that,
             serializer,
           );
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_u_64,
@@ -441,7 +467,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_u_32(surfaceBatch, serializer);
           sse_encode_u_32(bandRows, serializer);
           sse_encode_bool(pinRasterThread, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 9)!;
         },
         codec: SseCodec(
           decodeSuccessData:
@@ -482,7 +508,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 10,
             port: port_,
           );
         },
@@ -515,7 +541,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 11,
             port: port_,
           );
         },
@@ -544,7 +570,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(name, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -566,7 +592,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -589,7 +615,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(s, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_list_prim_u_8_strict,
@@ -613,7 +639,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(data, serializer);
           sse_encode_opt_box_autoadd_u_32(currentColor, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 15)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_svg_scene,
@@ -645,7 +671,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 16,
             port: port_,
           );
         },
@@ -672,7 +698,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(s, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_list_prim_f_32_strict,
@@ -703,7 +729,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sse_encode_opt_box_autoadd_u_32(currentColor, serializer);
           sse_encode_u_32(minPaths, serializer);
           sse_encode_u_32(minPoints, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 18)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_prepared_svg,
@@ -739,7 +765,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 19,
             port: port_,
           );
         },
@@ -765,7 +791,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 20)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -998,6 +1024,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SvgRasterDelivery dco_decode_box_autoadd_svg_raster_delivery(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_svg_raster_delivery(raw);
+  }
+
+  @protected
   SvgRasterMapping dco_decode_box_autoadd_svg_raster_mapping(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_svg_raster_mapping(raw);
@@ -1094,6 +1126,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  String? dco_decode_opt_String(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_String(raw);
+  }
+
+  @protected
   SvgRasterPixels?
   dco_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
     dynamic raw,
@@ -1159,6 +1197,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SvgPattern? dco_decode_opt_box_autoadd_svg_pattern(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_svg_pattern(raw);
+  }
+
+  @protected
+  SvgRasterDelivery? dco_decode_opt_box_autoadd_svg_raster_delivery(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_svg_raster_delivery(raw);
   }
 
   @protected
@@ -1415,12 +1461,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SvgRasterDelivery dco_decode_svg_raster_delivery(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return SvgRasterDelivery(
       ready: dco_decode_bool(arr[0]),
       posted: dco_decode_bool(arr[1]),
       cacheHit: dco_decode_bool(arr[2]),
+      failed: dco_decode_bool(arr[3]),
     );
   }
 
@@ -1752,6 +1799,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SvgRasterDelivery sse_decode_box_autoadd_svg_raster_delivery(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_svg_raster_delivery(deserializer));
+  }
+
+  @protected
   SvgRasterMapping sse_decode_box_autoadd_svg_raster_mapping(
     SseDeserializer deserializer,
   ) {
@@ -1894,6 +1949,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   SvgRasterPixels?
   sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
     SseDeserializer deserializer,
@@ -2007,6 +2073,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_svg_pattern(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  SvgRasterDelivery? sse_decode_opt_box_autoadd_svg_raster_delivery(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_svg_raster_delivery(deserializer));
     } else {
       return null;
     }
@@ -2336,10 +2415,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_ready = sse_decode_bool(deserializer);
     var var_posted = sse_decode_bool(deserializer);
     var var_cacheHit = sse_decode_bool(deserializer);
+    var var_failed = sse_decode_bool(deserializer);
     return SvgRasterDelivery(
       ready: var_ready,
       posted: var_posted,
       cacheHit: var_cacheHit,
+      failed: var_failed,
     );
   }
 
@@ -2703,6 +2784,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_svg_raster_delivery(
+    SvgRasterDelivery self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_svg_raster_delivery(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_svg_raster_mapping(
     SvgRasterMapping self,
     SseSerializer serializer,
@@ -2849,6 +2939,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_String(self, serializer);
+    }
+  }
+
+  @protected
   void
   sse_encode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
     SvgRasterPixels? self,
@@ -2970,6 +3070,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_svg_pattern(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_svg_raster_delivery(
+    SvgRasterDelivery? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_svg_raster_delivery(self, serializer);
     }
   }
 
@@ -3216,6 +3329,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self.ready, serializer);
     sse_encode_bool(self.posted, serializer);
     sse_encode_bool(self.cacheHit, serializer);
+    sse_encode_bool(self.failed, serializer);
   }
 
   @protected
@@ -3373,13 +3487,17 @@ class SvgRasterJobImpl extends RustOpaque implements SvgRasterJob {
   SvgRasterPixels? claim() =>
       RustLib.instance.api.crateApiRasterSvgRasterJobClaim(that: this);
 
+  /// Returns completion without waiting, or None while pending. / 无等待读取完成状态，未结束时返回 None。
+  SvgRasterDelivery? poll() =>
+      RustLib.instance.api.crateApiRasterSvgRasterJobPoll(that: this);
+
   /// Releases the Android raster scheduling lease after presentation. / 呈现后归还 Android 光栅线程调度租约。
   void presented() =>
       RustLib.instance.api.crateApiRasterSvgRasterJobPresented(that: this);
 
-  /// Receives the result once. / 领取一次渲染结果。
-  Future<SvgRasterDelivery> wait() =>
-      RustLib.instance.api.crateApiRasterSvgRasterJobWait(that: this);
+  /// Takes details for a failed completion. / 领取失败作业的错误详情。
+  String? takeError() =>
+      RustLib.instance.api.crateApiRasterSvgRasterJobTakeError(that: this);
 }
 
 @sealed

@@ -36,6 +36,9 @@ class _Calls extends BaseHandler {
   /// Results from the worker, including cached texture posts. / 线程结果，含缓存纹理重投。
   final deliveries = <SvgRasterDelivery>[];
 
+  /// Counts individual synchronous status reads. / 记录同步状态读取次数。
+  int polls = 0;
+
   /// Asynchronous source preparations. / 异步源准备次数。
   int preparations = 0;
 
@@ -45,7 +48,7 @@ class _Calls extends BaseHandler {
   /// Bridge entry points called on this isolate. / 在当前 isolate 调用的桥接入口。
   final entries = <String>[];
 
-  /// First mocked wait to pause before reporting its result to the UI. / 首个在通知 UI 前暂停的模拟作业。
+  /// Keeps the next terminal result pending from the view's perspective. / 让下一个完成结果暂时不对视图可见。
   Completer<void>? pauseDelivery;
 
   /// Simulates the current driver's failed post for one Surface group. / 模拟某个 Surface 组提交失败。
@@ -63,36 +66,39 @@ class _Calls extends BaseHandler {
       preparations++;
       preparedSource = result.source;
     }
+    if (task.constMeta.debugName == 'SvgRasterJob_poll') {
+      polls++;
+      if (result case final SvgRasterDelivery delivery) {
+        if (pauseDelivery case final pause? when !pause.isCompleted) {
+          return null as S;
+        }
+        pauseDelivery = null;
+        if (failDelivery) {
+          failDelivery = false;
+          throw StateError('test Surface post failure');
+        }
+        deliveries.add(delivery);
+        if (debugXvgRasterAndroidOverride == true && delivery.ready) {
+          return SvgRasterDelivery(
+            ready: false,
+            posted: true,
+            cacheHit: delivery.cacheHit,
+            failed: false,
+          ) as S;
+        }
+      }
+    }
     return result;
   }
 
-  /// Records preparation and delivery results while retaining their real futures. / 记录准备与结果，并保留原异步调用。
+  /// Counts actual asynchronous source preparations. / 统计实际异步解析准备次数。
   @override
   Future<S> executeNormal<S, E extends Object>(NormalTask<S, E> task) async {
     entries.add(task.constMeta.debugName);
-    final isWait = task.constMeta.debugName == 'SvgRasterJob_wait';
-    final pause = isWait ? pauseDelivery : null;
-    final fail = isWait && failDelivery;
-    if (isWait) {
-      pauseDelivery = null;
-      failDelivery = false;
-    }
     final result = await super.executeNormal(task);
     if (result is PreparedSvg) {
       preparations++;
       preparedSource = result.source;
-    }
-    if (result case final SvgRasterDelivery delivery) {
-      if (pause != null) await pause.future;
-      if (fail) throw StateError('test Surface post failure');
-      deliveries.add(delivery);
-      if (debugXvgRasterAndroidOverride == true && delivery.ready) {
-        return SvgRasterDelivery(
-          ready: false,
-          posted: true,
-          cacheHit: delivery.cacheHit,
-        ) as S;
-      }
     }
     return result;
   }
@@ -154,6 +160,7 @@ void main() {
     RustXvgPictureCache.instance.clear();
     calls.starts.clear();
     calls.deliveries.clear();
+    calls.polls = 0;
     calls.preparations = 0;
     calls.preparedSource = null;
     calls.entries.clear();
@@ -564,6 +571,43 @@ void main() {
       });
     },
   );
+
+  testWidgets('a pending raster polls only on composed foreground frames', (
+    tester,
+  ) async {
+    final pause = Completer<void>();
+    calls.pauseDelivery = pause;
+    final source = _art();
+    Widget scene({required bool offstage}) =>
+        _mount(Offstage(offstage: offstage, child: StaticXvg(source)));
+    final binding = tester.binding;
+    const frame = Duration(milliseconds: 16);
+    addTearDown(() {
+      binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.resumed);
+    });
+    await tester.runAsync(() async {
+      await tester.pumpWidget(scene(offstage: false));
+      await _until(tester, () => calls.polls > 0);
+
+      final pollCount = calls.polls;
+      await tester.pumpWidget(scene(offstage: true));
+      await tester.pump(frame);
+      expect(calls.polls, pollCount);
+      expect(binding.hasScheduledFrame, isFalse);
+
+      binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.paused);
+      await tester.pumpWidget(scene(offstage: false));
+      await tester.pump(frame);
+      expect(calls.polls, pollCount);
+
+      pause.complete();
+      binding.handleAppLifecycleStateChanged(ui.AppLifecycleState.resumed);
+      await _until(tester, () => calls.deliveries.isNotEmpty);
+      expect(calls.deliveries.single.ready, isTrue);
+      expect(calls.starts, hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  });
 
   testWidgets(
     'an expired pixel lease retries the latest size without vector fallback',

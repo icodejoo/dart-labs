@@ -44,11 +44,14 @@ abstract class SvgRasterJob implements RustOpaqueInterface {
   /// Takes the ready pixel lease synchronously within its native lifetime. / 在原生租约有效期内同步领取已就绪的像素。
   SvgRasterPixels? claim();
 
+  /// Returns completion without waiting, or None while pending. / 无等待读取完成状态，未结束时返回 None。
+  SvgRasterDelivery? poll();
+
   /// Releases the Android raster scheduling lease after presentation. / 呈现后归还 Android 光栅线程调度租约。
   void presented();
 
-  /// Receives the result once. / 领取一次渲染结果。
-  Future<SvgRasterDelivery> wait();
+  /// Takes details for a failed completion. / 领取失败作业的错误详情。
+  String? takeError();
 }
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<SvgRasterPixels>>
@@ -127,14 +130,19 @@ class SvgRasterDelivery {
   /// Whether the worker replayed existing pixels. / 工作线程是否重放已有像素。
   final bool cacheHit;
 
+  /// Whether the worker failed and has an error to report. / 工作线程是否失败并记录了错误。
+  final bool failed;
+
   const SvgRasterDelivery({
     required this.ready,
     required this.posted,
     required this.cacheHit,
+    required this.failed,
   });
 
   @override
-  int get hashCode => ready.hashCode ^ posted.hashCode ^ cacheHit.hashCode;
+  int get hashCode =>
+      ready.hashCode ^ posted.hashCode ^ cacheHit.hashCode ^ failed.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -143,7 +151,8 @@ class SvgRasterDelivery {
           runtimeType == other.runtimeType &&
           ready == other.ready &&
           posted == other.posted &&
-          cacheHit == other.cacheHit;
+          cacheHit == other.cacheHit &&
+          failed == other.failed;
 }
 
 /// Address and capacity of one native UTF-8 staging buffer. / 一份原生 UTF-8 暂存缓冲的地址和容量。

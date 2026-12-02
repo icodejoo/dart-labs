@@ -4,7 +4,6 @@ use super::{
     window_buffer::{with_locked_buffer, WindowBuffer},
     BYTES_PER_PIXEL,
 };
-use std::collections::HashMap;
 use std::ffi::c_void;
 use std::fs;
 use std::mem::size_of_val;
@@ -134,7 +133,12 @@ impl SurfaceBatch {
 /// Process-wide batch identifiers shared by the Java plugin and the Rust worker. / Java 插件与 Rust 工作线程共用的进程内纹理组标识。
 static NEXT_BATCH: AtomicU32 = AtomicU32::new(1);
 /// Active batches across Flutter engines. / 各 Flutter 引擎的活动纹理组。
-static BATCHES: Mutex<Option<HashMap<u32, Arc<SurfaceBatch>>>> = Mutex::new(None);
+static BATCHES: Mutex<Vec<(u32, Arc<SurfaceBatch>)>> = Mutex::new(Vec::new());
+
+/// Finds a batch or its insertion point in ID order. / 按编号查找纹理组或其插入位置。
+fn batch_index(batches: &[(u32, Arc<SurfaceBatch>)], id: u32) -> Result<usize, usize> {
+    batches.binary_search_by_key(&id, |(key, _)| *key)
+}
 
 /// Looks up a batch and returns its validated band length before enqueueing work. / 入队前查找纹理组并返回已校验的条带字节数。
 pub(super) fn batch(
@@ -153,7 +157,9 @@ pub(super) fn batch(
 
 /// Retrieves a native batch by id. / 按编号查找原生纹理组。
 fn lookup(id: u32) -> Option<Arc<SurfaceBatch>> {
-    BATCHES.lock().unwrap().as_ref()?.get(&id).cloned()
+    let batches = BATCHES.lock().unwrap();
+    let index = batch_index(&batches, id).ok()?;
+    Some(batches[index].1.clone())
 }
 
 /// Registers initially empty slots for the JVM plugin's texture group. / 为 JVM 插件的纹理组注册初始空窗口槽。
@@ -171,19 +177,17 @@ pub extern "system" fn Java_com_flutter_1rust_1bridge_xvg_XvgPlugin_nativeCreate
     if id == 0 {
         return 0;
     }
-    BATCHES
-        .lock()
-        .unwrap()
-        .get_or_insert_with(HashMap::new)
-        .insert(
-            id,
-            Arc::new(SurfaceBatch {
-                surfaces: Mutex::new(Surfaces {
-                    windows: vec![None; count as usize],
-                    ..Surfaces::default()
-                }),
-            }),
-        );
+    let batch = Arc::new(SurfaceBatch {
+        surfaces: Mutex::new(Surfaces {
+            windows: vec![None; count as usize],
+            ..Surfaces::default()
+        }),
+    });
+    let mut batches = BATCHES.lock().unwrap();
+    match batch_index(&batches, id) {
+        Ok(index) => batches[index].1 = batch,
+        Err(index) => batches.insert(index, (id, batch)),
+    }
     i64::from(id)
 }
 
@@ -224,11 +228,12 @@ pub extern "system" fn Java_com_flutter_1rust_1bridge_xvg_XvgPlugin_nativeReleas
     _: *mut c_void,
     id: i64,
 ) {
-    let removed = BATCHES
-        .lock()
-        .unwrap()
-        .as_mut()
-        .and_then(|batches| batches.remove(&(id as u32)));
+    let removed = {
+        let mut batches = BATCHES.lock().unwrap();
+        batch_index(&batches, id as u32)
+            .ok()
+            .map(|index| batches.remove(index).1)
+    };
     if let Some(batch) = removed {
         let mut surfaces = batch.surfaces.lock().unwrap();
         surfaces.generation = surfaces.generation.wrapping_add(1);
@@ -261,14 +266,19 @@ impl AffinityLease {
     pub(super) fn acquire() -> Option<Self> {
         let mut state = AFFINITY.lock().unwrap();
         let big = BIG_CORES.get_or_init(big_cores).as_ref()?;
-        let threads = fs::read_dir("/proc/self/task")
-            .ok()?
-            .flatten()
-            .filter_map(|entry| {
-                let tid = entry.file_name().to_str()?.parse().ok()?;
-                let name = fs::read_to_string(entry.path().join("comm")).ok()?;
-                Some((tid, name))
-            });
+        let mut entries = fs::read_dir("/proc/self/task").ok()?;
+        let threads = std::iter::from_fn(|| {
+            for entry in &mut entries {
+                let Ok(entry) = entry else { continue };
+                let Some(tid) = entry.file_name().to_str().and_then(|name| name.parse().ok()) else {
+                    continue;
+                };
+                if let Ok(name) = fs::read_to_string(entry.path().join("comm")) {
+                    return Some((tid, name));
+                }
+            }
+            None
+        });
         let tid = super::unique_raster_thread(threads)?;
         if let Some(active) = state.as_mut() {
             if active.tid != tid {
@@ -319,20 +329,23 @@ impl Drop for AffinityLease {
 
 /// Selects hardware CPU groups faster than the slowest reported cluster. / 选择硬件最大频率高于最慢簇的核心。
 fn big_cores() -> Option<CpuMask> {
-    let frequencies = fs::read_dir("/sys/devices/system/cpu")
-        .ok()?
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name();
-            let cpu: usize = name.to_str()?.strip_prefix("cpu")?.parse().ok()?;
-            let freq: u32 = fs::read_to_string(entry.path().join("cpufreq/cpuinfo_max_freq"))
-                .ok()?
-                .trim()
-                .parse()
-                .ok()?;
-            Some((cpu, freq))
-        })
-        .collect::<Vec<_>>();
+    let mut frequencies = Vec::new();
+    for entry in fs::read_dir("/sys/devices/system/cpu").ok()? {
+        let Ok(entry) = entry else { continue };
+        let Some(cpu) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix("cpu"))
+            .and_then(|id| id.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        if let Ok(value) = fs::read_to_string(entry.path().join("cpufreq/cpuinfo_max_freq")) {
+            if let Ok(freq) = value.trim().parse::<u32>() {
+                frequencies.push((cpu, freq));
+            }
+        }
+    }
     let min = frequencies.iter().map(|&(_, freq)| freq).min()?;
     let mut mask: CpuMask = [0; 16];
     let bits = usize::BITS as usize;
@@ -342,4 +355,27 @@ fn big_cores() -> Option<CpuMask> {
         }
     }
     Some(mask)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Removes one registration without changing a surviving handle. / 注销一个纹理组而不改变仍存活的句柄。
+    #[test]
+    fn releasing_a_surface_batch_preserves_other_handles() {
+        const BAND_COUNT: i32 = 1;
+        let null = ptr::null_mut();
+        let first = Java_com_flutter_1rust_1bridge_xvg_XvgPlugin_nativeCreate(null, null, BAND_COUNT);
+        let second = Java_com_flutter_1rust_1bridge_xvg_XvgPlugin_nativeCreate(null, null, BAND_COUNT);
+        let survivor = lookup(second as u32).unwrap();
+        assert!(lookup(first as u32).is_some());
+
+        Java_com_flutter_1rust_1bridge_xvg_XvgPlugin_nativeRelease(null, null, first);
+        assert!(lookup(first as u32).is_none());
+        assert!(Arc::ptr_eq(&survivor, &lookup(second as u32).unwrap()));
+
+        Java_com_flutter_1rust_1bridge_xvg_XvgPlugin_nativeRelease(null, null, second);
+        assert!(lookup(second as u32).is_none());
+    }
 }

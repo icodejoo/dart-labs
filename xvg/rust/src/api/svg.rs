@@ -517,13 +517,10 @@ pub struct SvgGradient {
 /// ```
 #[flutter_rust_bridge::frb(sync, name = "parseSvg")]
 pub fn parse_svg(data: String, current_color: Option<u32>) -> Result<SvgScene, String> {
-    with_svg_tree(data, current_color, |tree, viewport, doc| {
-        try_scene_from_tree(
-            &tree,
-            viewport,
-            !tree.filters().is_empty() && has_only_css_filters(doc),
-        )
-    })
+    // Zero thresholds keep this entry point vector-only. / 门槛置零使此入口只生成向量场景。
+    const VECTOR_ONLY: u32 = 0;
+    let prepared = prepare_svg(data, current_color, VECTOR_ONLY, VECTOR_ONLY)?;
+    Ok(prepared.scene.expect("Vector-only SVG preparation returns a scene"))
 }
 
 /// Prepares either a native raster source or a GPU scene. / 准备原生预渲染源或 GPU 场景。
@@ -3747,6 +3744,23 @@ fn concat(a: svgtypes::Transform, b: svgtypes::Transform) -> svgtypes::Transform
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keeps explicit vector parsing available for a CPU-eligible source. / CPU 可处理的图稿仍可显式生成向量场景。
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn explicit_vector_parse_keeps_gpu_scene_for_cpu_eligible_source() {
+        const SOURCE: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='3'><rect width='2' height='3' fill='currentColor'/></svg>";
+        const COLOR: u32 = 0xff24_579a;
+        const THRESHOLD: u32 = 1;
+        let prepared = prepare_svg(SOURCE.into(), Some(COLOR), THRESHOLD, THRESHOLD).unwrap();
+        assert!(prepared.source.is_some());
+        assert!(prepared.scene.is_none());
+
+        let scene = parse_svg(SOURCE.into(), Some(COLOR)).unwrap();
+        assert_eq!((scene.width, scene.height), (2.0, 3.0));
+        assert_eq!(scene.paths.len(), 1);
+        assert_eq!(scene.paths[0].fill_argb, COLOR);
+    }
 
     /// Keeps the standalone SVG viewport independent of painted extent. / 独立 SVG 固有视口不随绘制范围改变。
     #[test]

@@ -189,12 +189,22 @@ pub struct SvgRasterJob {
 }
 
 impl SvgRasterJob {
-    /// Receives the result once. / 领取一次渲染结果。
-    pub async fn wait(&self) -> Result<SvgRasterDelivery, String> {
+    /// Returns completion without waiting, or None while pending. / 无等待读取完成状态，未结束时返回 None。
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn poll(&self) -> Option<SvgRasterDelivery> {
         #[cfg(not(target_family = "wasm"))]
-        return self.job.wait().await;
+        return self.job.poll();
         #[cfg(target_family = "wasm")]
-        Err("Native SVG rasterization is unavailable".into())
+        None
+    }
+
+    /// Takes details for a failed completion. / 领取失败作业的错误详情。
+    #[flutter_rust_bridge::frb(sync)]
+    pub fn take_error(&self) -> Option<String> {
+        #[cfg(not(target_family = "wasm"))]
+        return self.job.take_error();
+        #[cfg(target_family = "wasm")]
+        None
     }
 
     /// Takes the ready pixel lease synchronously within its native lifetime. / 在原生租约有效期内同步领取已就绪的像素。
@@ -229,6 +239,8 @@ pub struct SvgRasterDelivery {
     pub posted: bool,
     /// Whether the worker replayed existing pixels. / 工作线程是否重放已有像素。
     pub cache_hit: bool,
+    /// Whether the worker failed and has an error to report. / 工作线程是否失败并记录了错误。
+    pub failed: bool,
 }
 
 /// Keeps Rust-owned, premultiplied RGBA bytes alive. / 持有 Rust 分配的预乘 RGBA 字节。
