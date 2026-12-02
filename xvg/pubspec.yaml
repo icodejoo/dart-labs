@@ -1,6 +1,6 @@
 name: xvg
-description: "High-performance static & animated SVG rendering for Flutter. Rust (usvg) parses, Flutter's own GPU pipeline renders — no CPU rasterizer, SMIL animation support."
-version: 0.3.1
+description: "Static and animated SVG rendering for Flutter, with Rust parsing, native CPU prerendering for complex static art, and SMIL animation."
+version: 0.4.0
 homepage: https://github.com/icodejoo/dart-labs/tree/main/xvg
 repository: https://github.com/icodejoo/dart-labs/tree/main/xvg
 issue_tracker: https://github.com/icodejoo/dart-labs/issues
@@ -60,6 +60,8 @@ flutter:
     platforms:
       android:
         ffiPlugin: true
+        package: com.flutter_rust_bridge.xvg
+        pluginClass: XvgPlugin
       ios:
         ffiPlugin: true
       linux:

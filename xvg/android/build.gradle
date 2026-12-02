@@ -1,11 +1,11 @@
 // xvg ships precompiled Rust native libraries instead of building them on the
 // consumer's machine (see PRECOMPILED_MIGRATION_PLAN.md). This module therefore
-// needs no NDK and no Rust toolchain — it only points AGP at the committed
-// .so files under `prebuilt/android/jniLibs/`.
+// needs no NDK and no Rust toolchain. AGP builds the Java texture plugin and
+// packages the committed .so files under `prebuilt/android/jniLibs/`.
 //
 // xvg 随包分发预编译的 Rust 原生库，不在用户机器上编译（见
 // PRECOMPILED_MIGRATION_PLAN.md）。因此本模块不需要 NDK、也不需要 Rust 工具链，
-// 只是把 AGP 指向 `prebuilt/android/jniLibs/` 下已提交的 .so。
+// AGP 编译 Java 纹理插件并打包 `prebuilt/android/jniLibs/` 下已提交的 .so。
 
 group 'com.flutter_rust_bridge.xvg'
 version '1.0'
@@ -29,7 +29,6 @@ rootProject.allprojects {
 }
 
 apply plugin: 'com.android.library'
-
 android {
     if (project.android.hasProperty("namespace")) {
         namespace 'com.flutter_rust_bridge.xvg'

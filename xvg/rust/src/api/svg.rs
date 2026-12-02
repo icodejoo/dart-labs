@@ -2,42 +2,138 @@
 //
 // SVG 解析核心：usvg → 扁平显示列表，交给 Dart 重放为 ui.Picture。
 
-use usvg::tiny_skia_path::{Point, Transform};
+use usvg::tiny_skia_path::{Path, PathStroker, Point, Rect, Transform};
+
+use super::raster::{PreparedSvg, SvgRasterSource};
 
 /// A parsed SVG reduced to a flat list of paths with resolved paints.
 ///
 /// 解析后的 SVG，规约为一组带已解析描边/填充的扁平路径。
+#[cfg_attr(test, derive(Clone))]
 pub struct SvgScene {
     /// Intrinsic width in px. / 固有宽（px）。
     pub width: f32,
     /// Intrinsic height in px. / 固有高（px）。
     pub height: f32,
-    /// Draw commands in paint order. / 按绘制顺序排列的绘制命令。
+    /// 解析后的路径，按文档顺序排列。
     pub paths: Vec<SvgPath>,
-    /// 含 opacity 时的有序重放命令；为空时沿用原有扁平绘制。
-    pub commands: Vec<SvgCommand>,
-    /// Embedded raster images, in document order (drawn before [paths] — a
-    /// simplifying z-order assumption when [commands] is empty).
-    ///
-    /// 内嵌位图，按文档顺序排列（在 [paths] 之前绘制——简化的 z-order 假设，
-    /// 有 [commands] 时按命令顺序绘制）。
+    /// 含透明度或裁剪时提供有序重放；普通图标只传一个空值标记。
+    pub display_list: Option<SvgDisplayList>,
+    /// 内嵌位图，按文档顺序排列；无透明度层时先于路径绘制。
     pub images: Vec<SvgImage>,
+    /// Conservative paint bounds in picture coordinates. / Picture 坐标中的保守绘制边界。
+    pub content_bounds: Option<SvgContentBounds>,
 }
 
-/// 静态显示列表命令：0 路径、1 图片、2 opacity 入层、3 出层。
+/// Content bounds in the same coordinates as the scene paths. / 内容边界与场景路径使用同一坐标系。
+#[cfg_attr(test, derive(Clone))]
+pub struct SvgContentBounds {
+    /// Left edge. / 左边界。
+    pub left: f32,
+    /// Top edge. / 上边界。
+    pub top: f32,
+    /// Right edge. / 右边界。
+    pub right: f32,
+    /// Bottom edge. / 下边界。
+    pub bottom: f32,
+}
+
+/// 含状态边界的静态场景显示列表。
 #[derive(Clone)]
+pub struct SvgDisplayList {
+    /// 按绘制顺序排列的命令。
+    pub commands: Vec<SvgCommand>,
+    /// 已转到场景坐标的裁剪区域，由裁剪命令按下标引用。
+    pub clips: Vec<SvgClip>,
+    /// Effects applied to an entire composed group. / 作用于整组已合成内容的效果。
+    pub group_effects: Vec<SvgEffects>,
+}
+
+impl SvgDisplayList {
+    /// 为主树收集器创建空列表。
+    fn empty() -> Self {
+        Self {
+            commands: Vec::new(),
+            clips: Vec::new(),
+            group_effects: Vec::new(),
+        }
+    }
+}
+
+/// 静态显示列表命令：0 路径、1 图片、2 合成入层、3 出层、4 入裁剪、5 出裁剪、6 入效果、7 出效果。
+#[derive(Clone, PartialEq)]
 pub struct SvgCommand {
     /// 命令类型。
     pub kind: u8,
-    /// 路径或图片下标；图层命令不用。
+    /// 路径、图片、裁剪区域下标或入层混合模式（0 为普通合成）。
     pub index: u32,
     /// 入层不透明度；其他命令不用。
     pub opacity: f32,
 }
 
-/// 无 opacity 时不传重复的逐元素命令，保持普通图标载荷精简。
+const DRAW_PATH: u8 = 0;
+const DRAW_IMAGE: u8 = 1;
+const PUSH_OPACITY: u8 = 2;
+const POP_OPACITY: u8 = 3;
+const PUSH_CLIP: u8 = 4;
+const POP_CLIP: u8 = 5;
+const PUSH_EFFECT: u8 = 6;
+const POP_EFFECT: u8 = 7;
+/// Highest representable alpha channel value. / Alpha 通道可表示的最大值。
+const OPAQUE_ALPHA: u32 = 255;
+
+/// 构造默认透明度为 1 的命令，索引沿用对应列表的下标。
+fn indexed_command(kind: u8, index: usize) -> SvgCommand {
+    SvgCommand {
+        kind,
+        index: index as u32,
+        opacity: 1.0,
+    }
+}
+
+/// Encodes the compositing operation shared by native and Web replay. / 编码原生与 Web 共用的合成操作。
+fn blend_index(mode: usvg::BlendMode) -> u32 {
+    use usvg::BlendMode::*;
+    match mode {
+        Normal => 0,
+        Multiply => 1,
+        Screen => 2,
+        Overlay => 3,
+        Darken => 4,
+        Lighten => 5,
+        ColorDodge => 6,
+        ColorBurn => 7,
+        HardLight => 8,
+        SoftLight => 9,
+        Difference => 10,
+        Exclusion => 11,
+        Hue => 12,
+        Saturation => 13,
+        Color => 14,
+        Luminosity => 15,
+        PlusLighter => 16,
+    }
+}
+
+/// Finds blending that can see the current group's backdrop. / 查找能看到当前分组背景的混合操作。
+fn children_blend(group: &usvg::Group, depth: usize) -> bool {
+    depth < MAX_DEPTH
+        && group.children().iter().any(|node| {
+            let usvg::Node::Group(child) = node else {
+                return false;
+            };
+            child.opacity().get() != 0.0
+                && (child.blend_mode() != usvg::BlendMode::Normal
+                    || (!child.should_isolate() && children_blend(child, depth + 1)))
+        })
+}
+
+/// 只有绘制命令时沿用扁平重放，保持普通图标载荷精简。
 fn finish_commands(commands: &mut Vec<SvgCommand>) {
-    if !commands.iter().any(|c| c.kind == 2) {
+    if !commands
+        .iter()
+        .any(|c| matches!(c.kind, PUSH_OPACITY | PUSH_CLIP | PUSH_EFFECT))
+    {
         commands.clear();
     }
 }
@@ -47,11 +143,7 @@ fn close_opacity_layer(commands: &mut Vec<SvgCommand>, start: usize) {
     if commands.len() == start + 1 {
         commands.truncate(start);
     } else {
-        commands.push(SvgCommand {
-            kind: 3,
-            index: 0,
-            opacity: 1.0,
-        });
+        commands.push(indexed_command(POP_OPACITY, 0));
     }
 }
 
@@ -65,6 +157,7 @@ fn close_opacity_layer(commands: &mut Vec<SvgCommand>, start: usize) {
 ///
 /// 仅覆盖 `usvg::ImageKind::Raster`（PNG/JPEG/GIF/WEBP）；嵌套引用另一份 SVG 的
 /// `<image>`（`ImageKind::SVG`）在收集阶段静默跳过——本轮不做。
+#[cfg_attr(test, derive(Clone))]
 pub struct SvgImage {
     /// Local (untransformed) object-bbox X. / 本地（未变换）物体包围盒 X。
     pub x: f32,
@@ -91,10 +184,6 @@ pub struct SvgImage {
     pub data: Vec<u8>,
     /// Encoding format of [data]. / [data] 的编码格式。
     pub format: SvgImageFormat,
-    /// Clip regions inherited from ancestor groups, same semantics as
-    /// [SvgEffects.clips]. / 从祖先分组继承的裁剪区域，语义同
-    /// [SvgEffects.clips]。
-    pub clips: Vec<SvgClip>,
     /// Mask inherited from the nearest ancestor group that declares one,
     /// same semantics as [SvgEffects.mask]. / 来自最近声明了遮罩的祖先分组的
     /// 遮罩，语义同 [SvgEffects.mask]。
@@ -117,14 +206,8 @@ pub enum SvgImageFormat {
 /// One clip region: the union of a `<clipPath>`'s shapes, already mapped into
 /// absolute space.
 ///
-/// A path carrying several [SvgClip]s must be clipped by *all* of them (set
-/// intersection) — that is how nested `clip-path` on a `<clipPath>` and
-/// clip-paths inherited from several ancestor groups compose.
-///
 /// 单个裁剪区域：一个 `<clipPath>` 内各形状的并集，已映射到绝对坐标空间。
-///
-/// 一条路径若带多个 [SvgClip]，必须被**全部**裁剪（求交集）——`<clipPath>` 自身
-/// 的嵌套 `clip-path`、以及从多层祖先分组继承来的 clip-path 就是这样合成的。
+/// 链式引用与祖先分组的裁剪通过多个嵌套命令求交集。
 #[derive(Clone)]
 pub struct SvgClip {
     /// Verbs, same encoding as [SvgPath.verbs]. / 动词，编码同 [SvgPath.verbs]。
@@ -148,7 +231,7 @@ pub struct SvgClip {
 ///
 /// [paths] 是遮罩自身的形状（含已解析的 paint）——Dart 侧把它们光栅化，按
 /// [kind] 取其亮度或 alpha 作为被遮罩元素的覆盖度。
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct SvgMask {
     /// 0 = luminance (`mask-type="luminance"`, the default), 1 = alpha.
     /// 0 = 亮度（`mask-type="luminance"`，默认），1 = alpha。
@@ -179,7 +262,7 @@ pub struct SvgMask {
 /// [paths] 是贴片内容（图案自身局部空间）；[x]/[y]/[width]/[height] 是同一局部
 /// 空间内的贴片矩形；[matrix]（`[a, b, c, d, e, f]`）把图案局部空间映射到显示
 /// 列表其余部分所用的绝对空间。
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct SvgPattern {
     /// The `<pattern>` element's own `id` — always present, since a pattern is
     /// only ever reachable via `url(#id)` and usvg drops any pattern def with
@@ -210,22 +293,22 @@ pub struct SvgPattern {
 /// A resolved `feGaussianBlur`, in absolute-space sigma.
 ///
 /// 已解析的 `feGaussianBlur`，sigma 已换算到绝对坐标空间。
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct SvgBlur {
     /// Horizontal sigma. / 水平 sigma。
     pub std_dev_x: f32,
     /// Vertical sigma. / 垂直 sigma。
     pub std_dev_y: f32,
+    /// Rect edges or four affine-mapped corners in picture coordinates. / Picture 坐标中的矩形四边或经仿射变换的四个顶点。
+    pub region: Option<Vec<f32>>,
 }
 
-/// One path node: geometry (in absolute coords) plus fill/stroke.
-///
-/// 单个路径节点：几何（绝对坐标）+ 填充/描边。
-#[derive(Clone)]
+/// One path node: geometry and its fill and stroke. / 单个路径节点的几何、填充和描边。
+#[derive(Clone, PartialEq)]
 pub struct SvgPath {
     /// Verbs: 0=move 1=line 2=quad 3=cubic 4=close. / 动词：0 移动 1 直线 2 二次 3 三次 4 闭合。
     pub verbs: Vec<u8>,
-    /// Flattened x,y coordinate pairs. / 扁平的 x,y 坐标对。
+    /// Flattened x,y pairs, local if stroke_style has a matrix. / 扁平的 x,y 坐标对，有描边矩阵时为局部坐标。
     pub points: Vec<f32>,
     /// Whether a fill is present. / 是否有填充。
     pub has_fill: bool,
@@ -237,8 +320,10 @@ pub struct SvgPath {
     pub has_stroke: bool,
     /// Stroke color as 0xAARRGGBB. / 描边色 0xAARRGGBB。
     pub stroke_argb: u32,
-    /// Stroke width in px. / 描边宽度（px）。
+    /// Stroke width in path coordinates. / 路径坐标中的描边宽度。
     pub stroke_width: f32,
+    /// Non-default stroke style or extra geometry. / 非默认描边样式或附加几何。
+    pub stroke_style: Option<SvgStrokeStyle>,
     /// Paint order: true paints stroke before fill (`paint-order="stroke fill"`),
     /// false (default) paints fill before stroke.
     ///
@@ -264,19 +349,31 @@ pub struct SvgPath {
     pub effects: Option<SvgEffects>,
 }
 
+/// Stroke information used only outside the default fast path. / 仅非默认描边携带的重放信息。
+#[derive(Clone, PartialEq)]
+pub struct SvgStrokeStyle {
+    /// Cap in bits 0–1, join in bits 2–3, filled outline in bit 4. / 低两位端点、接着两位连接、第 4 位标记轮廓填充。
+    pub flags: u8,
+    /// Miter limit in stroke-width units. / 以线宽为单位的斜接限制。
+    pub miter_limit: f32,
+    /// Optional local-to-picture affine in SVG order. / 可选的 SVG 顺序局部到 Picture 仿射矩阵。
+    pub matrix: Option<Vec<f32>>,
+    /// Distinct stroke geometry when the original path is needed for fill. / 填充需要原路径时单独携带的描边几何。
+    pub geometry: Option<SvgStrokeGeometry>,
+}
+
+/// A pre-cut dash or stroke outline. / 预切的虚线或描边轮廓。
+#[derive(Clone, PartialEq)]
+pub struct SvgStrokeGeometry {
+    /// Segment commands in SvgPath encoding. / 采用 SvgPath 编码的路径命令。
+    pub verbs: Vec<u8>,
+    /// Flattened points in the same space as the path. / 与原路径处在同一空间的扁平点集。
+    pub points: Vec<f32>,
+}
+
 /// Bundles the clip/mask/blur/pattern fields that only apply to a minority of
-/// paths (those under a `<clipPath>`/`<mask>`/blur `<filter>`, or painted
-/// with a `<pattern>`). Grouped into one struct — rather than left as five
-/// separate `Option`/`Vec` fields on [SvgPath] — so the overwhelmingly common
-/// "no such feature" case serializes as a single `None` tag over FFI instead
-/// of five independent empty/`None` tags.
-///
-/// 打包裁剪/遮罩/模糊/图案这几个只有少数路径用得到的字段（位于
-/// `<clipPath>`/`<mask>`/模糊 `<filter>` 之下，或用 `<pattern>` 上色的路径）。
-/// 归并成一个结构体——而不是在 [SvgPath] 上留 5 个独立的 `Option`/`Vec`
-/// 字段——这样绝大多数"没有用到这些特效"的情况，跨 FFI 时只序列化一个
-/// `None` tag，而不是 5 个各自独立的空/`None` tag。
-#[derive(Clone)]
+/// 打包路径的遮罩、模糊和图案；普通路径跨 FFI 时只序列化一个空值标记。
+#[derive(Clone, PartialEq)]
 pub struct SvgEffects {
     /// Fill pattern, when the fill paint is a `<pattern>` (in which case
     /// [SvgPath::fill_argb] is only a grey fallback). / 填充图案，填充为
@@ -285,12 +382,6 @@ pub struct SvgEffects {
     /// Stroke pattern, when the stroke paint is a `<pattern>`.
     /// 描边图案，描边为 `<pattern>` 时使用。
     pub stroke_pattern: Option<SvgPattern>,
-    /// Clip regions inherited from ancestor groups; the path must be clipped
-    /// by all of them (intersection). Empty when unclipped.
-    ///
-    /// 从祖先分组继承来的裁剪区域；该路径必须被全部裁剪（求交集）。
-    /// 无裁剪时为空。
-    pub clips: Vec<SvgClip>,
     /// Mask inherited from the nearest ancestor group that declares one.
     /// 来自最近一个声明了遮罩的祖先分组的遮罩。
     pub mask: Option<SvgMask>,
@@ -309,22 +400,15 @@ impl SvgEffects {
     fn some_if_present(
         fill_pattern: Option<SvgPattern>,
         stroke_pattern: Option<SvgPattern>,
-        clips: Vec<SvgClip>,
         mask: Option<SvgMask>,
         blur: Option<SvgBlur>,
     ) -> Option<Self> {
-        if fill_pattern.is_none()
-            && stroke_pattern.is_none()
-            && clips.is_empty()
-            && mask.is_none()
-            && blur.is_none()
-        {
+        if fill_pattern.is_none() && stroke_pattern.is_none() && mask.is_none() && blur.is_none() {
             return None;
         }
         Some(SvgEffects {
             fill_pattern,
             stroke_pattern,
-            clips,
             mask,
             blur,
         })
@@ -332,7 +416,7 @@ impl SvgEffects {
 }
 
 /// One gradient color stop. / 单个渐变色标。
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct SvgGradientStop {
     /// Position along the gradient in `[0, 1]`. / 沿渐变轴的位置，`[0, 1]`。
     pub offset: f32,
@@ -380,7 +464,7 @@ pub struct SvgGradientStop {
 /// `[a, b, c, d, e, f]`，对应 SVG `matrix(a,b,c,d,e,f)`）需由 Dart 侧应用
 /// （例如通过 `ui.Gradient.radial` 的 `matrix4`）——与线性不同，非均匀 bbox
 /// 缩放会把圆变成椭圆，仅凭两个点无法表达。
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct SvgGradient {
     /// 0 = linear, 1 = radial. / 0 = 线性，1 = 径向。
     pub kind: u8,
@@ -399,9 +483,7 @@ pub struct SvgGradient {
     /// Radial only: radius (local space); unused for linear.
     /// 仅径向：半径（局部空间）；线性时不使用。
     pub radius: f32,
-    /// Radial only: local-to-absolute affine `[a, b, c, d, e, f]`; empty for
-    /// linear.
-    /// 仅径向：局部到绝对空间的仿射变换 `[a, b, c, d, e, f]`；线性时为空。
+    /// Gradient-to-path affine `[a, b, c, d, e, f]`, empty for identity. / 渐变到路径的仿射变换，单位矩阵时为空。
     pub matrix: Vec<f32>,
     /// Color stops, in offset order. / 色标，按 offset 顺序排列。
     pub stops: Vec<SvgGradientStop>,
@@ -433,15 +515,124 @@ pub struct SvgGradient {
 /// ```dart
 /// final scene = parseSvg(data: '<svg .../>', currentColor: 0xFFFF7A00);
 /// ```
-#[flutter_rust_bridge::frb(sync)]
+#[flutter_rust_bridge::frb(sync, name = "parseSvg")]
 pub fn parse_svg(data: String, current_color: Option<u32>) -> Result<SvgScene, String> {
-    const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
+    // Zero thresholds keep this entry point vector-only. / 门槛置零使此入口只生成向量场景。
+    const VECTOR_ONLY: u32 = 0;
+    let prepared = prepare_svg(data, current_color, VECTOR_ONLY, VECTOR_ONLY)?;
+    Ok(prepared.scene.expect("Vector-only SVG preparation returns a scene"))
+}
+
+/// Prepares either a native raster source or a GPU scene. / 准备原生预渲染源或 GPU 场景。
+#[flutter_rust_bridge::frb(sync, name = "prepareSvg")]
+pub fn prepare_svg(
+    data: String,
+    current_color: Option<u32>,
+    min_paths: u32,
+    min_points: u32,
+) -> Result<PreparedSvg, String> {
+    with_svg_tree(data, current_color, |tree, viewport, doc| {
+        let mut pixel_snap_risk = false;
+        let raster = cfg!(not(target_family = "wasm"))
+            && min_paths > 0
+            && min_points > 0
+            && reaches_raster_threshold(
+                tree.root(),
+                0,
+                &mut (0, 0),
+                (min_paths as usize, min_points as usize),
+            )
+            && !doc.descendants().any(|node| node.has_tag_name("image"))
+            && raster_supported(
+                tree.root(),
+                0,
+                &mut Default::default(),
+                &mut pixel_snap_risk,
+            );
+        let only_css_filters = !tree.filters().is_empty() && has_only_css_filters(doc);
+        let (scene, source) = if raster {
+            (
+                None,
+                Some(SvgRasterSource::new(tree, viewport, only_css_filters)),
+            )
+        } else {
+            (
+                Some(try_scene_from_tree(&tree, viewport, only_css_filters)?),
+                None,
+            )
+        };
+        Ok(PreparedSvg {
+            width: viewport.width(),
+            height: viewport.height(),
+            pixel_snap_risk,
+            scene,
+            source,
+        })
+    })
+}
+
+/// Prepares a static SVG on an FRB worker. / 在 FRB 工作线程准备静态 SVG。
+#[flutter_rust_bridge::frb(name = "prepareSvgAsync")]
+pub fn prepare_svg_async(
+    data: String,
+    current_color: Option<u32>,
+    min_paths: u32,
+    min_points: u32,
+) -> Result<PreparedSvg, String> {
+    prepare_svg(data, current_color, min_paths, min_points)
+}
+
+/// Encoded input limit shared by both string and staged parsing. / 字符串与暂存输入共用的编码大小上限。
+pub(crate) const MAX_INPUT_BYTES: usize = 32 << 20;
+/// Error reported when the static SVG input exceeds the limit. / 静态 SVG 输入超限时返回的错误。
+pub(crate) const INPUT_TOO_LARGE: &str = "SVG input exceeds the 32 MiB limit";
+
+/// Checks a lowered tree, including embedded resources, before rasterization. / 光栅化前检查展开后的树和内嵌资源。
+fn raster_supported(
+    group: &usvg::Group,
+    depth: usize,
+    visited: &mut std::collections::HashSet<*const usvg::Group>,
+    pixel_snap_risk: &mut bool,
+) -> bool {
+    if depth >= MAX_DEPTH {
+        return false;
+    }
+    if !visited.insert(group) {
+        return true;
+    }
+    *pixel_snap_risk |= group.clip_path().is_some() || group.mask().is_some();
+    group.children().iter().all(|node| {
+        let mut supported = match node {
+            usvg::Node::Image(_) | usvg::Node::Text(_) => false,
+            usvg::Node::Group(group) => {
+                raster_supported(group, depth + 1, visited, pixel_snap_risk)
+            }
+            usvg::Node::Path(_) => true,
+        };
+        node.subroots(|subroot| {
+            supported = supported && raster_supported(subroot, depth + 1, visited, pixel_snap_risk);
+        });
+        supported
+    })
+}
+
+/// Holds the existing parsing and stack guards around consumers of the tree. / 让树的消费者沿用现有的解析及栈保护。
+fn with_svg_tree<T: Send>(
+    data: String,
+    current_color: Option<u32>,
+    consume: impl FnOnce(usvg::Tree, usvg::Size, &usvg::roxmltree::Document<'_>) -> Result<T, String>
+        + Send,
+) -> Result<T, String> {
     if data.len() > MAX_INPUT_BYTES {
-        return Err("SVG input exceeds the 32 MiB limit".into());
+        return Err(INPUT_TOO_LARGE.into());
     }
     check_xml_depth(&data)?;
     let doc = parse_xml(&data)?;
     let _stylesheet_needs_stack = limit_source_depth(&doc)?;
+    let parse = || {
+        let (tree, viewport) = parse_svg_document(&data, &doc, current_color)?;
+        consume(tree, viewport, &doc)
+    };
     // Only checked non-gradient CSS targets need the native stack fallback.
     // Gradient-only CSS stays inline even when declaration scanning is uncertain.
     #[cfg(not(any(target_family = "wasm", target_os = "none", target_os = "uefi")))]
@@ -449,25 +640,19 @@ pub fn parse_svg(data: String, current_color: Option<u32>) -> Result<SvgScene, S
         return std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .stack_size(STYLESHEET_STACK_BYTES)
-                .spawn_scoped(scope, || {
-                    let scene = parse_svg_document(&data, &doc, current_color)?;
-                    limit_scene_reference_depth(&scene)?;
-                    Ok(scene)
-                })
+                .spawn_scoped(scope, parse)
                 .map_err(|e| format!("Cannot start SVG stylesheet worker: {e}"))?
                 .join()
                 .map_err(|_| "SVG stylesheet worker panicked".to_owned())?
         });
     }
-    // wasm 没有大栈 worker，仍须在 SSE 编码前检查 CSS 解析后的引用深度。
-    #[cfg(target_family = "wasm")]
-    if _stylesheet_needs_stack {
-        let scene = parse_svg_document(&data, &doc, current_color)?;
-        limit_scene_reference_depth(&scene)?;
-        return Ok(scene);
-    }
-    // wasm and targets without native threads retain direct execution.
-    parse_svg_document(&data, &doc, current_color)
+    parse()
+}
+
+/// 在 FRB worker 上解析 SVG，参数、返回值和错误语义与 `parseSvg` 相同。
+#[flutter_rust_bridge::frb(name = "parseSvgAsync")]
+pub fn parse_svg_async(data: String, current_color: Option<u32>) -> Result<SvgScene, String> {
+    parse_svg(data, current_color)
 }
 
 // CSS references are resolved only by usvg. Check the resulting recursive
@@ -475,9 +660,16 @@ pub fn parse_svg(data: String, current_color: Option<u32>) -> Result<SvgScene, S
 // during SSE encoding or Drop back on the caller's small stack. Rejected scenes
 // are dropped here, while still on the large stack.
 /// Check recursive wire paints in scene; return Err above the depth budget.
-/// 检查 scene 的递归 wire 画笔；超过深度预算返回 Err；不涉及 simplecss 匹配。
+/// 检查场景递归画笔的深度，裁剪引用则在 usvg 解析前检查。
 fn limit_scene_reference_depth(scene: &SvgScene) -> Result<(), String> {
     let mut pending = vec![(scene.paths.as_slice(), 0usize)];
+    if let Some(list) = &scene.display_list {
+        for effect in &list.group_effects {
+            if let Some(mask) = &effect.mask {
+                pending.push((&mask.paths, 1));
+            }
+        }
+    }
     for image in &scene.images {
         if let Some(mask) = &image.mask {
             pending.push((&mask.paths, 1));
@@ -511,7 +703,7 @@ fn limit_scene_reference_depth(scene: &SvgScene) -> Result<(), String> {
 // weighted edges; the worker adds headroom, not a proof for every upstream
 // recursion. 32-bit 16 MiB and Android/iOS stacks remain unmeasured.
 #[cfg(not(any(target_family = "wasm", target_os = "none", target_os = "uefi")))]
-const STYLESHEET_STACK_BYTES: usize = if cfg!(target_pointer_width = "64") {
+pub(crate) const STYLESHEET_STACK_BYTES: usize = if cfg!(target_pointer_width = "64") {
     64 * 1024 * 1024
 } else {
     // Conserve the smaller virtual address space; not measured on 32-bit hosts.
@@ -524,22 +716,177 @@ fn parse_svg_document(
     data: &str,
     doc: &usvg::roxmltree::Document<'_>,
     current_color: Option<u32>,
-) -> Result<SvgScene, String> {
+) -> Result<(usvg::Tree, usvg::Size), String> {
     #[cfg(test)]
     USVG_ENTRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let injected = current_color.and_then(|argb| current_color_insertion(data, doc, argb));
-    let tree = if let Some(injected) = injected {
-        // 带 currentColor 需两遍,已知开销（额外 XML 文档分配）。
-        // Keep roxmltree's validated root/attribute lookup: replacing it with
-        // a partial scanner risks changing DTD, namespace and duplicate-color
-        // handling. Reuse the validation document when no injection is needed.
-        let colored_doc = parse_xml(&injected)?;
-        usvg::Tree::from_xmltree(&colored_doc, usvg_options())
+    let data = injected.as_deref().unwrap_or(data);
+    let colored_doc = injected.as_ref().map(|_| parse_xml(data)).transpose()?;
+    let doc = colored_doc.as_ref().unwrap_or(doc);
+    let root = doc.root_element();
+    let needs_default_viewport = root.has_tag_name(("http://www.w3.org/2000/svg", "svg"))
+        && !root.has_attribute("width")
+        && !root.has_attribute("height")
+        && !root.has_attribute("viewBox");
+    // Keep CSS attribute selector matching on the original document. / CSS 属性选择器继续匹配原始文档。
+    let observes_attributes = needs_default_viewport
+        && doc
+            .descendants()
+            .filter(|node| node.has_tag_name("style"))
+            .flat_map(|node| node.children())
+            .filter_map(|node| node.text())
+            .any(|text| text.contains('['));
+    let tree = if needs_default_viewport {
+        parse_default_viewport(data, root, doc, observes_attributes)?
     } else {
-        usvg::Tree::from_xmltree(doc, usvg_options())
+        usvg::Tree::from_xmltree(doc, usvg_options()).map_err(|e| e.to_string())?
+    };
+    let viewport = if observes_attributes {
+        usvg_options().default_size
+    } else {
+        tree.size()
+    };
+    Ok((tree, viewport))
+}
+
+/// Default standalone object viewport in CSS pixels. / 独立 SVG 默认固有视口（CSS 像素）。
+const DEFAULT_VIEWPORT_WIDTH: f32 = 300.0;
+const DEFAULT_VIEWPORT_HEIGHT: f32 = 150.0;
+
+/// Gives percentage geometry its default browser viewport before usvg lowers it. / 在 usvg 转换前给百分比几何设定浏览器默认视口。
+fn parse_default_viewport(
+    data: &str,
+    root: usvg::roxmltree::Node<'_, '_>,
+    doc: &usvg::roxmltree::Document<'_>,
+    preserve_attribute_selectors: bool,
+) -> Result<usvg::Tree, String> {
+    let Some(at) = svg_start_tag_insert(data, root.range().start) else {
+        return usvg::Tree::from_xmltree(doc, usvg_options()).map_err(|e| e.to_string());
+    };
+    let mut sized = data.to_owned();
+    if preserve_attribute_selectors {
+        add_unobserved_viewbox(&mut sized, data, doc, at);
+    } else {
+        sized.insert_str(
+            at,
+            &format!(" width=\"{DEFAULT_VIEWPORT_WIDTH}\" height=\"{DEFAULT_VIEWPORT_HEIGHT}\""),
+        );
     }
-    .map_err(|e| e.to_string())?;
-    try_scene_from_tree(&tree)
+    let doc = parse_xml(&sized)?;
+    usvg::Tree::from_xmltree(&doc, usvg_options()).map_err(|e| e.to_string())
+}
+
+/// Installs a viewBox while keeping CSS attribute selectors bound to the source XML. / 添加视口，同时让 CSS 属性选择器匹配原始 XML。
+fn add_unobserved_viewbox(
+    sized: &mut String,
+    data: &str,
+    doc: &usvg::roxmltree::Document<'_>,
+    at: usize,
+) {
+    let alias = fresh_viewbox_alias(data);
+    let mut edits = Vec::new();
+    // simplecss queries local attribute names; keep every original value under an
+    // unused alias before adding the root's synthetic viewBox.
+    // simplecss 按属性本地名匹配；先用未使用的别名保留原值，再添加合成视口。
+    for node in doc.descendants().filter(|node| node.has_tag_name("style")) {
+        for child in node.children().filter(|node| node.is_text()) {
+            let text = child.text().unwrap_or_default();
+            if let Some(css) = shadow_viewbox_selectors(text, &alias) {
+                let cdata = css.replace("]]>", "]]]]><![CDATA[>");
+                edits.push((child.range(), format!("<![CDATA[{cdata}]]>")));
+            }
+        }
+    }
+    if !edits.is_empty() {
+        for node in doc.descendants().filter(|node| node.is_element()) {
+            if let Some(source) = node.attribute("viewBox") {
+                if let Some(insert) = svg_start_tag_insert(data, node.range().start) {
+                    let value = source
+                        .replace('&', "&amp;")
+                        .replace('"', "&quot;")
+                        .replace('<', "&lt;");
+                    edits.push((insert..insert, format!(" {alias}=\"{value}\"")));
+                }
+            }
+        }
+    }
+    edits.push((
+        at..at,
+        format!(" viewBox=\"0 0 {DEFAULT_VIEWPORT_WIDTH} {DEFAULT_VIEWPORT_HEIGHT}\""),
+    ));
+    edits.sort_unstable_by(|a, b| b.0.start.cmp(&a.0.start));
+    for (range, value) in edits {
+        sized.replace_range(range, &value);
+    }
+}
+
+/// Finds an unused selector alias in one pass over the source. / 一次扫描源码，找出未被使用的选择器别名。
+fn fresh_viewbox_alias(data: &str) -> String {
+    const PREFIX: &str = "data-xvg-source-viewbox-";
+    let used: std::collections::HashSet<usize> = data
+        .match_indices(PREFIX)
+        .filter_map(|(index, _)| {
+            let suffix = &data[index + PREFIX.len()..];
+            let end = suffix
+                .find(|character: char| !character.is_ascii_digit())
+                .unwrap_or(suffix.len());
+            suffix[..end].parse().ok()
+        })
+        .collect();
+    let id = (0..=used.len())
+        .find(|candidate| !used.contains(candidate))
+        .expect("among n+1 candidates at least one is unused");
+    format!("{PREFIX}{id}")
+}
+
+/// Rewrites an unqualified viewBox attribute selector, skipping quoted text and comments. / 跳过引号及注释，重写无前缀 viewBox 属性选择器。
+fn shadow_viewbox_selectors(css: &str, alias: &str) -> Option<String> {
+    const ATTRIBUTE: &str = "viewBox";
+    let bytes = css.as_bytes();
+    let mut i = 0;
+    let mut copied = 0;
+    let mut quote = None;
+    let mut output = String::new();
+    while i < bytes.len() {
+        if let Some(q) = quote {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == q {
+                quote = None;
+            }
+        } else if matches!(bytes[i], b'\'' | b'"') {
+            quote = Some(bytes[i]);
+        } else if bytes[i..].starts_with(b"/*") {
+            i = css[i + 2..]
+                .find("*/")
+                .map_or(bytes.len(), |end| i + end + 4);
+            continue;
+        } else if bytes[i] == b'[' {
+            let mut start = i + 1;
+            while bytes.get(start).is_some_and(u8::is_ascii_whitespace) {
+                start += 1;
+            }
+            if bytes[start..].starts_with(ATTRIBUTE.as_bytes()) {
+                let end = start + ATTRIBUTE.len();
+                if bytes
+                    .get(end)
+                    .is_some_and(|byte| byte.is_ascii_whitespace() || b"]=~|^$*/".contains(byte))
+                {
+                    output.push_str(&css[copied..start]);
+                    output.push_str(alias);
+                    copied = end;
+                }
+            }
+        }
+        i += 1;
+    }
+    if copied == 0 {
+        return None;
+    }
+    output.push_str(&css[copied..]);
+    Some(output)
 }
 
 // Bound recursion BEFORE usvg constructs its recursive tree (including Drop).
@@ -1643,6 +1990,10 @@ fn source_reference_graph(
 fn usvg_options() -> &'static usvg::Options<'static> {
     static OPTIONS: std::sync::OnceLock<usvg::Options<'static>> = std::sync::OnceLock::new();
     OPTIONS.get_or_init(|| usvg::Options {
+        // Standalone SVG images use the browser's 16px initial font size. / SVG 图片的初始字号按浏览器取 16px。
+        font_size: 16.0,
+        default_size: usvg::Size::from_wh(DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT)
+            .expect("default SVG viewport is positive"),
         // Keep embedded data URIs; reject paths before any filesystem/UNC access.
         // 保留内嵌 data URI；拒绝所有路径，避免文件系统读取或 UNC 网络访问。
         image_href_resolver: usvg::ImageHrefResolver {
@@ -1688,44 +2039,141 @@ fn usvg_options() -> &'static usvg::Options<'static> {
 #[flutter_rust_bridge::frb(ignore)]
 #[cfg(test)]
 pub(crate) fn scene_from_tree(tree: &usvg::Tree) -> SvgScene {
-    try_scene_from_tree(tree).expect("benchmark fixture exceeds SVG complexity budget")
+    try_scene_from_tree(tree, tree.size(), false)
+        .expect("benchmark fixture exceeds SVG complexity budget")
 }
 
-fn try_scene_from_tree(tree: &usvg::Tree) -> Result<SvgScene, String> {
-    let size = tree.size();
+/// Collects the display list and its paint bounds. / 收集显示列表及其绘制边界。
+pub(crate) fn try_scene_from_tree(
+    tree: &usvg::Tree,
+    viewport: usvg::Size,
+    only_css_filters: bool,
+) -> Result<SvgScene, String> {
     let mut paths = Vec::new();
     let mut images = Vec::new();
-    let mut commands = Vec::new();
-    // The root `<svg>` can itself carry clip-path/mask/filter, so seed the
-    // inherited context from it rather than starting empty.
-    // 根 `<svg>` 自身也可能带 clip-path/mask/filter，因此继承上下文从它起算，
-    // 而不是从空开始。
+    let mut display_list = SvgDisplayList::empty();
     let mut image_budget = MAX_IMAGE_BYTES;
     let mut expansion_budget = ExpansionBudget::default();
-    let root_ctx = if tree.root().opacity().get() == 0.0 {
-        Inherited::default()
-    } else {
-        extend_inherited(&Inherited::default(), tree.root(), &mut expansion_budget)?
-            .unwrap_or_default()
+    let mut bounds = SceneBounds {
+        only_css_filters,
+        ..SceneBounds::default()
     };
     collect(
         tree.root(),
-        &root_ctx,
+        &Inherited::default(),
         &mut paths,
         &mut images,
-        &mut commands,
+        &mut display_list,
         0,
         &mut image_budget,
         &mut expansion_budget,
+        &mut bounds,
     )?;
-    finish_commands(&mut commands);
-    Ok(SvgScene {
-        width: size.width(),
-        height: size.height(),
+    finish_commands(&mut display_list.commands);
+    // An SVG image has its own backdrop, even when the Picture is drawn over other content.
+    // SVG 图片拥有独立的混合背景，即使 Picture 绘制在别的内容上方。
+    if display_list
+        .commands
+        .iter()
+        .any(|c| c.kind == PUSH_OPACITY && c.index != 0)
+        && children_blend(tree.root(), 0)
+    {
+        display_list
+            .commands
+            .insert(0, indexed_command(PUSH_OPACITY, 0));
+        display_list.commands.push(indexed_command(POP_OPACITY, 0));
+    }
+    let content_bounds = if paths.is_empty() && images.is_empty() {
+        None
+    } else {
+        bounds.finish(tree.root())
+    };
+    let scene = SvgScene {
+        width: viewport.width(),
+        height: viewport.height(),
         paths,
-        commands,
+        display_list: (!display_list.commands.is_empty()).then_some(display_list),
         images,
-    })
+        content_bounds,
+    };
+    limit_scene_reference_depth(&scene)?;
+    Ok(scene)
+}
+
+/// Tracks paint that may extend past usvg's SVG layer bounds. / 跟踪可能超出 usvg 图层边界的绘制。
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Default)]
+struct SceneBounds {
+    /// Whether all resolved filters come from CSS functions. / 已解析滤镜是否全来自 CSS 函数。
+    only_css_filters: bool,
+    /// Bound of an active replay clip, if available. / 当前回放裁剪的可用边界。
+    clip: Option<Rect>,
+    /// Additional coverage required by the Flutter replay. / Flutter 回放需要额外覆盖的区域。
+    extra: Option<Rect>,
+    /// Whether any bounds could not be represented. / 是否存在无法表示的边界。
+    unknown: bool,
+}
+
+impl SceneBounds {
+    /// Includes extra paint within the active clip. / 纳入当前裁剪以内的额外绘制区域。
+    fn include(&mut self, bbox: Option<Rect>) {
+        let added = match (self.clip, bbox) {
+            (Some(a), Some(b)) => a.intersect(&b),
+            (a, b) => a.or(b),
+        };
+        if let Some(added) = added {
+            self.extra = self
+                .extra
+                .map_or(Some(added), |previous| previous.join(&added));
+            self.unknown |= self.extra.is_none();
+        } else {
+            self.unknown |= self.clip.is_none() && bbox.is_none();
+        }
+    }
+
+    /// Combines the SVG layer box with any extra replay coverage. / 合并 SVG 图层与回放的额外覆盖区域。
+    fn finish(self, root: &usvg::Group) -> Option<SvgContentBounds> {
+        if self.unknown {
+            return None;
+        }
+        let layer = root.abs_layer_bounding_box().map(|bbox| bbox.to_rect());
+        let bbox = match (layer, self.extra) {
+            (Some(a), Some(b)) => a.join(&b),
+            (a, b) => a.or(b),
+        }?;
+        Some(SvgContentBounds {
+            left: bbox.left(),
+            top: bbox.top(),
+            right: bbox.right(),
+            bottom: bbox.bottom(),
+        })
+    }
+}
+
+/// Expands for Flutter's blur kernel within the SVG filter region. / 在 SVG 滤镜区域内覆盖 Flutter 模糊核。
+fn flutter_blur_bounds(bbox: Rect, blur: Option<&SvgBlur>) -> Option<Rect> {
+    // Four sigma conservatively covers the Flutter blur kernel. / 四倍 sigma 保守覆盖 Flutter 模糊核。
+    const BLUR_MARGIN_SIGMA: f32 = 4.0;
+    match blur {
+        Some(blur) => {
+            let expanded = bbox.outset(
+                BLUR_MARGIN_SIGMA * blur.std_dev_x,
+                BLUR_MARGIN_SIGMA * blur.std_dev_y,
+            );
+            let region = match blur.region.as_deref() {
+                Some([left, top, right, bottom]) => Rect::from_ltrb(*left, *top, *right, *bottom),
+                Some([x0, y0, x1, y1, x2, y2, x3, y3]) => Rect::from_ltrb(
+                    x0.min(*x1).min(*x2).min(*x3),
+                    y0.min(*y1).min(*y2).min(*y3),
+                    x0.max(*x1).max(*x2).max(*x3),
+                    y0.max(*y1).max(*y2).max(*y3),
+                ),
+                _ => return expanded,
+            };
+            region.and_then(|rect| expanded.map_or(Some(rect), |bounds| rect.intersect(&bounds)))
+        }
+        None => Some(bbox),
+    }
 }
 
 /// Injects a `color="#RRGGBB"` attribute into the root `<svg>` tag, unless it
@@ -1751,6 +2199,15 @@ fn inject_current_color(data: String, argb: u32) -> String {
     current_color_insertion(&data, &doc, argb).unwrap_or(data)
 }
 
+/// Finds where to insert attributes after the qualified root name. / 定位根标签限定名后的属性插入点。
+fn svg_start_tag_insert(data: &str, tag_start: usize) -> Option<usize> {
+    let start = tag_start + 1;
+    data.get(start..)?
+        .find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+        .map(|len| start + len)
+}
+
+/// Injects a default current color into an SVG root that has no color. / 给未声明颜色的 SVG 根标签注入默认当前色。
 fn current_color_insertion(
     data: &str,
     doc: &usvg::roxmltree::Document<'_>,
@@ -1760,12 +2217,7 @@ fn current_color_insertion(
     if root.tag_name().name() != "svg" || root.attribute("color").is_some() {
         return None;
     }
-    let start = root.range().start + 1;
-    let Some(len) = data[start..].find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
-    else {
-        return None;
-    };
-    let insert_at = start + len;
+    let insert_at = svg_start_tag_insert(data, root.range().start)?;
     const ATTR: &str = " color=\"#RRGGBB\"";
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(data.len() + ATTR.len());
@@ -1780,27 +2232,15 @@ fn current_color_insertion(
     Some(out)
 }
 
-/// Group-level state a path inherits from its ancestors: clip regions, the
-/// nearest mask, and the nearest single-`feGaussianBlur` filter.
-///
-/// Kept private (not FRB-exported): it is a walk-time accumulator, and what
-/// crosses the FFI boundary is the per-path snapshot baked into [SvgPath].
-///
-/// 路径从祖先继承的分组级状态：裁剪区域、最近的遮罩、最近的单
-/// `feGaussianBlur` 滤镜。
-///
-/// 保持私有（不导出给 FRB）：它只是遍历期的累加器，真正跨 FFI 的是烘焙进
-/// [SvgPath] 的每路径快照。
+/// 绘制元素从祖先继承的最近遮罩和单个高斯模糊滤镜。
 #[flutter_rust_bridge::frb(ignore)]
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Inherited {
-    clips: Vec<SvgClip>,
     mask: Option<SvgMask>,
     blur: Option<SvgBlur>,
 }
 
-// Charge the fully expanded wire geometry before cloning it onto each output.
-// Bound both points (x,y pairs) and paths: tiny paths still have owned buffers.
+// 限制展开后的几何和命令数量，坐标按 x/y 对计数。
 const MAX_EXPANSION_POINTS: usize = 4_000_000;
 const MAX_EXPANSION_PATHS: usize = 100_000;
 const MAX_EXPANSION_COMMANDS: usize = 100_000;
@@ -1817,11 +2257,25 @@ struct ExpansionBudget {
     points: usize,
     paths: usize,
     commands: usize,
+    /// 场景级表累计处理的裁剪复杂度，含事后撤销的空子树。
+    clip_storage: ClipCost,
+    /// 当前祖先裁剪链的成本，同一链按旧版每绘制元素扣费。
+    active_clips: ClipCost,
+}
+
+/// 裁剪区域和坐标对的计数。
+#[flutter_rust_bridge::frb(ignore)]
+#[derive(Clone, Copy, Default)]
+struct ClipCost {
+    regions: usize,
+    points: usize,
 }
 
 impl ExpansionBudget {
+    /// 在复制遮罩前扣除配额，并沿用按实际绘制元素累积的裁剪上限。
     fn charge(&mut self, ctx: &Inherited) -> Result<(), String> {
-        self.charge_clips(&ctx.clips);
+        self.paths = self.paths.saturating_add(self.active_clips.regions);
+        self.points = self.points.saturating_add(self.active_clips.points);
         if let Some(mask) = &ctx.mask {
             self.charge_subtree(&mask.paths, &mask.commands)?;
         }
@@ -1837,8 +2291,14 @@ impl ExpansionBudget {
             self.check()?;
             for path in paths {
                 self.points = self.points.saturating_add(path.points.len() / 2);
+                if let Some(geometry) = path
+                    .stroke_style
+                    .as_ref()
+                    .and_then(|style| style.geometry.as_ref())
+                {
+                    self.points = self.points.saturating_add(geometry.points.len() / 2);
+                }
                 if let Some(e) = &path.effects {
-                    self.charge_clips(&e.clips);
                     if let Some(m) = &e.mask {
                         pending.push((&m.paths, &m.commands));
                     }
@@ -1852,17 +2312,24 @@ impl ExpansionBudget {
         Ok(())
     }
 
-    fn charge_clips(&mut self, clips: &[SvgClip]) {
-        self.paths = self.paths.saturating_add(clips.len());
-        for clip in clips {
-            self.points = self.points.saturating_add(clip.points.len() / 2);
-        }
+    /// 对新裁剪区域计入场景存储、边界命令和当前继承链成本。
+    fn charge_clips(&mut self, clips: &[SvgClip]) -> Result<(), String> {
+        let regions = clips.len();
+        let points = clips.iter().map(|clip| clip.points.len() / 2).sum();
+        self.clip_storage.regions = self.clip_storage.regions.saturating_add(regions);
+        self.clip_storage.points = self.clip_storage.points.saturating_add(points);
+        self.active_clips.regions = self.active_clips.regions.saturating_add(regions);
+        self.active_clips.points = self.active_clips.points.saturating_add(points);
+        self.commands = self.commands.saturating_add(regions.saturating_mul(2));
+        self.check()
     }
 
     fn check(&self) -> Result<(), String> {
         if self.points > MAX_EXPANSION_POINTS
             || self.paths > MAX_EXPANSION_PATHS
             || self.commands > MAX_EXPANSION_COMMANDS
+            || self.clip_storage.regions > MAX_EXPANSION_PATHS
+            || self.clip_storage.points > MAX_EXPANSION_POINTS
         {
             return Err(EXPANSION_ERROR.into());
         }
@@ -1871,7 +2338,7 @@ impl ExpansionBudget {
 }
 
 /// Recursively walks a group, flattening path nodes into [out] while carrying
-/// [ctx] (clip/mask/blur inherited from ancestor groups) down the tree.
+/// [ctx] (mask/blur inherited from ancestor groups) down the tree.
 /// In the main tree, normal Path/Image children have their parent's absolute
 /// transform (usvg 0.49 converter.rs:1006, image.rs:236-251).
 /// usvg 0.49's root background Path is inconsistent:
@@ -1880,7 +2347,7 @@ impl ExpansionBudget {
 /// parent fixes that background while preserving normal Path/Image output.
 ///
 /// 递归遍历分组，把路径节点扁平化收集进 [out]，同时把 [ctx]（从祖先分组继承的
-/// 裁剪/遮罩/模糊）沿树向下传递。
+/// 遮罩/模糊）沿树向下传递，并输出裁剪与透明度边界。
 /// 主树中普通 Path/Image 与父组的绝对变换相同（usvg 0.49 的
 /// converter.rs:1006、image.rs:236-251）。usvg 0.49
 /// 的根背景 Path 存在不一致：`background_path` 用 `Path::new_simple` 创建路径，
@@ -1891,10 +2358,11 @@ fn collect(
     ctx: &Inherited,
     out: &mut Vec<SvgPath>,
     images: &mut Vec<SvgImage>,
-    commands: &mut Vec<SvgCommand>,
+    display_list: &mut SvgDisplayList,
     depth: usize,
     image_budget: &mut usize,
     expansion_budget: &mut ExpansionBudget,
+    bounds: &mut SceneBounds,
 ) -> Result<(), String> {
     if depth >= MAX_DEPTH {
         return Ok(());
@@ -1903,69 +2371,129 @@ fn collect(
     if opacity == 0.0 {
         return Ok(());
     }
-    let layer_start = commands.len();
-    if opacity != 1.0 {
-        commands.push(SvgCommand {
-            kind: 2,
-            index: 0,
+    let clip_start = display_list.clips.len();
+    let active_clips = expansion_budget.active_clips;
+    let parent_clip = bounds.clip;
+    let transform = group.abs_transform();
+    if let Some(clip) = group.clip_path() {
+        if build_clips(clip, &transform, &mut display_list.clips) {
+            let clip_bounds = clip
+                .root()
+                .abs_stroke_bounding_box()
+                .and_then(|bbox| bbox.transform(transform.pre_concat(clip.transform())));
+            bounds.clip = match (parent_clip, clip_bounds) {
+                (Some(a), Some(b)) => a.intersect(&b).or(Some(a)),
+                (a, b) => a.or(b),
+            };
+        } else {
+            // The usvg layer box may assume a clip that replay skipped. / usvg 可能计入了回放时跳过的裁剪。
+            bounds.unknown = true;
+        }
+        expansion_budget.charge_clips(&display_list.clips[clip_start..])?;
+    }
+    let clip_end = display_list.clips.len();
+    let clip_command_start = display_list.commands.len();
+    for index in clip_start..clip_end {
+        display_list
+            .commands
+            .push(indexed_command(PUSH_CLIP, index));
+    }
+    let layer_start = display_list.commands.len();
+    let blend = blend_index(group.blend_mode());
+    let has_clip = clip_start != clip_end;
+    let blur = gaussian_blur_of(group, bounds.only_css_filters);
+    let has_local_blur = blur.is_some();
+    let blend_children = (has_clip || group.mask().is_some() || !group.filters().is_empty())
+        && children_blend(group, depth);
+    let layer = opacity != 1.0 || blend != 0 || group.isolate();
+    let mut local_ctx = extend_inherited(ctx, group, blur, expansion_budget)?;
+    let blur_for_bounds = if group.filters().is_empty() {
+        None
+    } else {
+        local_ctx.as_ref().unwrap_or(ctx).blur.clone()
+    };
+    let mut effect = None;
+    if blend_children {
+        if let Some(local) = &mut local_ctx {
+            let mask = group.mask().and_then(|_| local.mask.take());
+            let blur = if has_local_blur {
+                local.blur.take()
+            } else {
+                None
+            };
+            if mask.is_some() {
+                local.mask = ctx.mask.clone();
+            }
+            if blur.is_some() {
+                local.blur = ctx.blur.clone();
+            }
+            effect = SvgEffects::some_if_present(None, None, mask, blur);
+        }
+    }
+    let needs_layer = layer || (blend_children && effect.is_none());
+    if needs_layer {
+        display_list.commands.push(SvgCommand {
+            kind: PUSH_OPACITY,
+            index: blend,
             opacity,
         });
     }
+    if let Some(mask) = effect.as_ref().and_then(|effect| effect.mask.as_ref()) {
+        expansion_budget.charge_subtree(&mask.paths, &mask.commands)?;
+    }
+    let effect_index = effect.map(|effect| {
+        let index = display_list.group_effects.len();
+        display_list.group_effects.push(effect);
+        display_list
+            .commands
+            .push(indexed_command(PUSH_EFFECT, index));
+        index
+    });
+    let ctx = local_ctx.as_ref().unwrap_or(ctx);
+    if !group.filters().is_empty() && group.has_children() {
+        // Unsupported filters replay their unfiltered geometry; a supported blur is bounded by its region.
+        // 未处理的滤镜回放原始几何，已支持的模糊由滤镜区域限制。
+        let paint = group
+            .abs_stroke_bounding_box()
+            .and_then(|bbox| flutter_blur_bounds(bbox, blur_for_bounds.as_ref()));
+        if paint.is_some()
+            || blur_for_bounds
+                .as_ref()
+                .is_none_or(|blur| blur.region.is_none())
+        {
+            bounds.include(paint);
+        }
+    }
     for node in group.children() {
         match node {
-            usvg::Node::Group(g) if g.opacity().get() == 0.0 => continue,
-            usvg::Node::Group(g) => match extend_inherited(ctx, g, expansion_budget)? {
-                Some(child_ctx) => collect(
-                    g,
-                    &child_ctx,
-                    out,
-                    images,
-                    commands,
-                    depth + 1,
-                    image_budget,
-                    expansion_budget,
-                )?,
-                None => collect(
+            usvg::Node::Group(g) => {
+                collect(
                     g,
                     ctx,
                     out,
                     images,
-                    commands,
+                    display_list,
                     depth + 1,
                     image_budget,
                     expansion_budget,
-                )?,
-            },
-            usvg::Node::Path(p) => {
-                if let Some(mut sp) = convert_path(p, &Transform::default(), &group.abs_transform())
-                {
-                    // Fold the inherited clip/mask/blur into whatever pattern
-                    // fields `convert_path` already produced.
-                    // 把继承来的裁剪/遮罩/模糊，并入 `convert_path` 已经产出的
-                    // 图案字段。
-                    let (fill_pattern, stroke_pattern) = match sp.effects.take() {
-                        Some(e) => (e.fill_pattern, e.stroke_pattern),
-                        None => (None, None),
-                    };
-                    expansion_budget.charge(ctx)?;
-                    for pattern in [&fill_pattern, &stroke_pattern].into_iter().flatten() {
-                        expansion_budget.charge_subtree(&pattern.paths, &pattern.commands)?;
-                    }
-                    sp.effects = SvgEffects::some_if_present(
-                        fill_pattern,
-                        stroke_pattern,
-                        ctx.clips.clone(),
-                        ctx.mask.clone(),
-                        ctx.blur.clone(),
-                    );
-                    commands.push(SvgCommand {
-                        kind: 0,
-                        index: out.len() as u32,
-                        opacity: 1.0,
-                    });
-                    out.push(sp);
+                    bounds,
+                )?;
+            }
+            usvg::Node::Path(path) => {
+                let count = out.len();
+                collect_draw_path(
+                    path,
+                    transform,
+                    ctx,
+                    out,
+                    &mut display_list.commands,
+                    expansion_budget,
+                )?;
+                if out.len() != count {
+                    include_dash_caps(path, transform, ctx.blur.as_ref(), bounds);
                 }
             }
+
             usvg::Node::Image(img) => {
                 if let Some(si) = convert_image(
                     img,
@@ -1974,11 +2502,9 @@ fn collect(
                     image_budget,
                     expansion_budget,
                 )? {
-                    commands.push(SvgCommand {
-                        kind: 1,
-                        index: images.len() as u32,
-                        opacity: 1.0,
-                    });
+                    display_list
+                        .commands
+                        .push(indexed_command(DRAW_IMAGE, images.len()));
                     images.push(si);
                 }
             }
@@ -1996,33 +2522,221 @@ fn collect(
             usvg::Node::Text(_) => {}
         }
     }
-    if opacity != 1.0 {
-        close_opacity_layer(commands, layer_start);
+    if let Some(index) = effect_index {
+        if display_list
+            .commands
+            .last()
+            .is_some_and(|c| c.kind == PUSH_EFFECT && c.index == index as u32)
+        {
+            display_list.commands.pop();
+            display_list.group_effects.pop();
+        } else {
+            display_list
+                .commands
+                .push(indexed_command(POP_EFFECT, index));
+        }
+    }
+    if needs_layer {
+        close_opacity_layer(&mut display_list.commands, layer_start);
+    } else if has_clip
+        && effect_index.is_none()
+        && multiple_paints(&display_list.commands[layer_start..], out)
+    {
+        // The legacy flat replay puts images before paths; keep that order inside
+        // a newly composited direct group so only edge coverage changes.
+        // 旧扁平回放先绘制图片；新合成的直接子组保留顺序，只改变边缘覆盖率。
+        let paints = &mut display_list.commands[layer_start..];
+        if paints.iter().any(|command| command.kind == DRAW_IMAGE)
+            && paints
+                .iter()
+                .all(|command| matches!(command.kind, DRAW_PATH | DRAW_IMAGE))
+        {
+            paints.sort_by_key(|command| command.kind != DRAW_IMAGE);
+        }
+        display_list
+            .commands
+            .insert(layer_start, indexed_command(PUSH_OPACITY, 0));
+        display_list.commands.push(indexed_command(POP_OPACITY, 0));
+    }
+    if has_clip {
+        if display_list.commands.len() == layer_start {
+            display_list.commands.truncate(clip_command_start);
+            display_list.clips.truncate(clip_start);
+        } else {
+            for index in (clip_start..clip_end).rev() {
+                display_list.commands.push(indexed_command(POP_CLIP, index));
+            }
+        }
+    }
+    expansion_budget.active_clips = active_clips;
+    bounds.clip = parent_clip;
+    Ok(())
+}
+
+/// Tests whether more than one effective paint reaches a clip. / 判断是否有多笔有效绘制触及裁剪。
+fn multiple_paints(commands: &[SvgCommand], paths: &[SvgPath]) -> bool {
+    let mut depth = 0;
+    let mut painted = false;
+    for command in commands {
+        match command.kind {
+            POP_EFFECT | POP_OPACITY => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            match command.kind {
+                DRAW_PATH | DRAW_IMAGE | PUSH_EFFECT | PUSH_OPACITY => {
+                    if painted {
+                        return true;
+                    }
+                    painted = true;
+                    if command.kind == DRAW_PATH {
+                        let path = &paths[command.index as usize];
+                        if path.has_fill && path.has_stroke {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        match command.kind {
+            PUSH_EFFECT | PUSH_OPACITY => depth += 1,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Bounds independent square dash caps using the transformed control geometry. / 用变换后的控制几何给独立方形虚线端帽定界。
+fn include_dash_caps(
+    path: &usvg::Path,
+    transform: Transform,
+    blur: Option<&SvgBlur>,
+    bounds: &mut SceneBounds,
+) {
+    let Some(stroke) = path
+        .stroke()
+        .filter(|stroke| stroke.dasharray().is_some() && stroke.linecap() == usvg::LineCap::Square)
+    else {
+        return;
+    };
+    let radius = stroke.width().get() * std::f32::consts::FRAC_1_SQRT_2;
+    let x = radius * transform.sx.hypot(transform.kx);
+    let y = radius * transform.ky.hypot(transform.sy);
+    bounds.include(
+        path.abs_bounding_box()
+            .and_then(|rect| {
+                Rect::from_ltrb(
+                    rect.left() - x,
+                    rect.top() - y,
+                    rect.right() + x,
+                    rect.bottom() + y,
+                )
+            })
+            .and_then(|rect| flutter_blur_bounds(rect, blur)),
+    );
+}
+
+/// Keeps temporary draw-path buffers in the leaf stack frame. / 将绘制路径的临时缓冲区留在叶子调用的栈帧内。
+#[inline(never)]
+fn collect_draw_path(
+    path: &usvg::Path,
+    transform: Transform,
+    ctx: &Inherited,
+    out: &mut Vec<SvgPath>,
+    commands: &mut Vec<SvgCommand>,
+    expansion_budget: &mut ExpansionBudget,
+) -> Result<(), String> {
+    if let Some(mut sp) = convert_path(path, transform) {
+        if path
+            .stroke()
+            .is_some_and(|s| s.dasharray().is_some() || s.linejoin() == usvg::LineJoin::MiterClip)
+        {
+            let extra = sp
+                .stroke_style
+                .as_ref()
+                .and_then(|style| style.geometry.as_ref());
+            expansion_budget.points = expansion_budget.points.saturating_add(
+                extra.map_or(sp.points.len(), |geometry| geometry.points.len()) / 2,
+            );
+            expansion_budget.check()?;
+        }
+        // Fold the inherited mask/blur into whatever pattern
+        // fields `convert_path` already produced.
+        // 把继承来的遮罩/模糊，并入 `convert_path` 已经产出的
+        // 图案字段。
+        let (fill_pattern, stroke_pattern) = match sp.effects.take() {
+            Some(e) => (e.fill_pattern, e.stroke_pattern),
+            None => (None, None),
+        };
+        expansion_budget.charge(ctx)?;
+        for pattern in [&fill_pattern, &stroke_pattern].into_iter().flatten() {
+            expansion_budget.charge_subtree(&pattern.paths, &pattern.commands)?;
+        }
+        sp.effects = SvgEffects::some_if_present(
+            fill_pattern,
+            stroke_pattern,
+            ctx.mask.clone(),
+            ctx.blur.clone(),
+        );
+        commands.push(indexed_command(DRAW_PATH, out.len()));
+        out.push(sp);
     }
     Ok(())
 }
 
-/// Returns an [Inherited] extended by [g]'s own clip-path/mask/filter, or
-/// `None` when [g] declares none of them (so the caller can keep passing the
-/// parent context without cloning).
-///
-/// 返回被 [g] 自身的 clip-path/mask/filter 扩展过的 [Inherited]；若 [g] 三者
-/// 皆无则返回 `None`（调用方可直接沿用父上下文，避免克隆）。
+/// Counts visible paths and their raw points, stopping at either threshold. / 统计可见路径及其原始点数，达到任一门槛即停止。
+fn reaches_raster_threshold(
+    group: &usvg::Group,
+    depth: usize,
+    counts: &mut (usize, usize),
+    threshold: (usize, usize),
+) -> bool {
+    if depth >= MAX_DEPTH || group.opacity().get() == 0.0 {
+        return false;
+    }
+    group.children().iter().any(|node| match node {
+        usvg::Node::Group(child) => reaches_raster_threshold(child, depth + 1, counts, threshold),
+        usvg::Node::Path(path) if path.is_visible() => {
+            counts.0 += 1;
+            counts.1 = counts.1.saturating_add(raster_path_points(path));
+            counts.0 >= threshold.0 || counts.1 >= threshold.1
+        }
+        _ => false,
+    })
+}
+
+/// Estimates dashed output from the control polygon and the repeating pattern. / 由控制多边形长度和虚线周期估算展开点数。
+fn raster_path_points(path: &usvg::Path) -> usize {
+    let points = path.data().points();
+    let Some(dashes) = path.stroke().and_then(|stroke| stroke.dasharray()) else {
+        return points.len();
+    };
+    let period = dashes.iter().map(|&dash| f64::from(dash)).sum::<f64>();
+    if period <= 0.0 || !period.is_finite() {
+        return points.len();
+    }
+    let length = points
+        .windows(2)
+        .map(|pair| {
+            (f64::from(pair[1].x) - f64::from(pair[0].x))
+                .hypot(f64::from(pair[1].y) - f64::from(pair[0].y))
+        })
+        .sum::<f64>();
+    // A closing segment is bounded by the open control polygon. / 闭合段长度不超过已计入的开放控制多边形。
+    let segments = ((length * 2.0 / period).ceil() as usize).saturating_mul(dashes.len());
+    points.len().saturating_add(segments.saturating_mul(2))
+}
+
 fn extend_inherited(
     ctx: &Inherited,
     g: &usvg::Group,
+    blur: Option<SvgBlur>,
     expansion_budget: &mut ExpansionBudget,
 ) -> Result<Option<Inherited>, String> {
-    let clip = g.clip_path();
     let mask = g.mask();
-    let blur = gaussian_blur_of(g);
-    if clip.is_none() && mask.is_none() && blur.is_none() {
+    if mask.is_none() && blur.is_none() {
         return Ok(None);
-    }
-    let base = g.abs_transform();
-    let mut next = ctx.clone();
-    if let Some(c) = clip {
-        build_clips(c, &base, &mut next.clips);
     }
     // Nearest-ancestor-wins for mask and blur: nesting either of them would
     // need a real layer tree, which the flat display list deliberately does
@@ -2030,13 +2744,19 @@ fn extend_inherited(
     //
     // 遮罩与模糊按"最近祖先优先"处理：真要嵌套需要完整的图层树，而扁平显示
     // 列表刻意不做这层结构。作为限制如实记录。
-    if let Some(m) = mask {
-        next.mask = build_mask(m, &base, expansion_budget)?;
-    }
-    if let Some(b) = blur {
-        next.blur = Some(b);
-    }
-    Ok(Some(next))
+    let mask = match mask {
+        Some(mask) => build_mask(mask, &g.abs_transform(), expansion_budget)?,
+        None => ctx.mask.clone(),
+    };
+    Ok(Some(Inherited {
+        mask,
+        blur: blur.or_else(|| ctx.blur.clone()),
+    }))
+}
+
+/// Proves CSS filter provenance when the document contains no SVG filter definitions. / 源文档无 SVG 滤镜定义时确认 CSS 滤镜来源。
+fn has_only_css_filters(doc: &usvg::roxmltree::Document<'_>) -> bool {
+    !doc.descendants().any(|node| node.has_tag_name("filter"))
 }
 
 /// Extracts the `feGaussianBlur` sigma of [g]'s filter, in absolute-space
@@ -2047,12 +2767,13 @@ fn extend_inherited(
 /// 当 [g] 的滤镜列表恰好是一个滤镜、且其中恰好只有一个高斯模糊图元时，取出其
 /// sigma（已换算到绝对坐标空间）。其他形态一律返回 `None`（MVP 范围——其他
 /// 图元列为后续工作）。
-fn gaussian_blur_of(g: &usvg::Group) -> Option<SvgBlur> {
+fn gaussian_blur_of(g: &usvg::Group, only_css_filters: bool) -> Option<SvgBlur> {
     let filters = g.filters();
     if filters.len() != 1 {
         return None;
     }
-    let primitives = filters[0].primitives();
+    let filter = &filters[0];
+    let primitives = filter.primitives();
     if primitives.len() != 1 {
         return None;
     }
@@ -2069,9 +2790,37 @@ fn gaussian_blur_of(g: &usvg::Group) -> Option<SvgBlur> {
     let sy = (t.kx * t.kx + t.sy * t.sy).sqrt();
     let x = blur.std_dev_x().get() * sx;
     let y = blur.std_dev_y().get() * sy;
-    (x.is_finite() && y.is_finite()).then_some(SvgBlur {
+    if !x.is_finite() || !y.is_finite() {
+        return None;
+    }
+    // Without an SVG definition, a lowered filter can only be a CSS function.
+    // 没有 SVG 滤镜定义时，已解析滤镜只能来自 CSS 函数。
+    let region = if only_css_filters {
+        None
+    } else {
+        let r = filter.rect();
+        Some(if !t.has_skew() {
+            let rect = r.transform(t)?;
+            vec![rect.left(), rect.top(), rect.right(), rect.bottom()]
+        } else {
+            let corners = [
+                Point::from_xy(r.left(), r.top()),
+                Point::from_xy(r.right(), r.top()),
+                Point::from_xy(r.right(), r.bottom()),
+                Point::from_xy(r.left(), r.bottom()),
+            ];
+            let mut points = Vec::new();
+            append_mapped_points(&t, &corners, &mut points);
+            if !points.iter().all(|value| value.is_finite()) {
+                return None;
+            }
+            points
+        })
+    };
+    Some(SvgBlur {
         std_dev_x: x,
         std_dev_y: y,
+        region,
     })
 }
 
@@ -2080,18 +2829,19 @@ fn gaussian_blur_of(g: &usvg::Group) -> Option<SvgBlur> {
 ///
 /// 给定引用元素的 [base] 变换，把 [clip]（以及链在其上的 `clip-path`）作为
 /// 绝对空间区域追加进 [out]。
-fn build_clips(clip: &usvg::ClipPath, base: &Transform, out: &mut Vec<SvgClip>) {
-    build_clips_at_depth(clip, base, out, 0);
+fn build_clips(clip: &usvg::ClipPath, base: &Transform, out: &mut Vec<SvgClip>) -> bool {
+    build_clips_at_depth(clip, base, out, 0)
 }
 
+/// Reports whether the primary clip was emitted. / 返回主裁剪是否已写入。
 fn build_clips_at_depth(
     clip: &usvg::ClipPath,
     base: &Transform,
     out: &mut Vec<SvgClip>,
     depth: usize,
-) {
+) -> bool {
     if depth >= MAX_DEPTH {
-        return;
+        return false;
     }
     if let Some(nested) = clip.clip_path() {
         build_clips_at_depth(nested, base, out, depth + 1);
@@ -2131,9 +2881,11 @@ fn build_clips_at_depth(
         0,
     );
     region.even_odd = saw_evenodd && !saw_nonzero;
-    if !region.verbs.is_empty() && region.points.iter().all(|v| v.is_finite()) {
+    if region.points.iter().all(|v| v.is_finite()) {
         out.push(region);
+        return true;
     }
+    false
 }
 
 /// Flattens every shape under [group] into [region] as one union path,
@@ -2159,9 +2911,9 @@ fn append_clip_geometry(
             usvg::Node::Group(g) => {
                 append_clip_geometry(g, base, region, saw_evenodd, saw_nonzero, depth + 1)
             }
-            usvg::Node::Path(p) => {
+            usvg::Node::Path(p) if p.is_visible() => {
                 let t = base.pre_concat(p.abs_transform());
-                append_segments(p, &t, &mut region.verbs, &mut region.points);
+                append_segments(p.data(), &t, &mut region.verbs, &mut region.points);
                 if let Some(f) = p.fill() {
                     if matches!(f.rule(), usvg::FillRule::EvenOdd) {
                         *saw_evenodd = true;
@@ -2234,7 +2986,6 @@ fn build_mask_at_depth(
                 let effects = path.effects.get_or_insert_with(|| SvgEffects {
                     fill_pattern: None,
                     stroke_pattern: None,
-                    clips: Vec::new(),
                     mask: None,
                     blur: None,
                 });
@@ -2256,14 +3007,7 @@ fn build_mask_at_depth(
     }))
 }
 
-/// Keeps subroot composition as base × leaf abs_transform. Unlike the main
-/// tree, usvg's push_pattern_transform only updates the wrapper group, leaving
-/// descendants unchanged (paint_server.rs TODO). Existing tile replay relies
-/// on those leaf values; objectBoundingBox content rendering remains a separate,
-/// pre-existing limitation.
-/// 子根保持 base × 叶子 abs_transform。与主树不同，usvg 的
-/// push_pattern_transform 只更新包裹组，未更新后代（paint_server.rs 的 TODO）。
-/// 现有贴片重放依赖这些叶子值；objectBoundingBox 内容渲染不正确是另一个既有问题。
+/// Collects subroot geometry for test fixtures. / 为测试夹具收集子根几何。
 #[cfg(test)]
 fn append_subtree_paths_at_depth(
     group: &usvg::Group,
@@ -2274,7 +3018,7 @@ fn append_subtree_paths_at_depth(
     append_subtree_commands(group, base, out, &mut Vec::new(), depth);
 }
 
-/// 收集子根的路径及 opacity 边界，保持叶子的原有坐标变换。
+/// Composes local groups because usvg's pattern wrappers leave leaf absolutes stale. / 累乘子组局部矩阵，因为 usvg 的图案包裹组不会更新叶子的绝对矩阵。
 fn append_subtree_commands(
     group: &usvg::Group,
     base: &Transform,
@@ -2289,24 +3033,25 @@ fn append_subtree_commands(
     if opacity == 0.0 {
         return;
     }
+    let transform = base.pre_concat(group.transform());
     let layer_start = commands.len();
-    if opacity != 1.0 {
+    let blend = blend_index(group.blend_mode());
+    let needs_layer = opacity != 1.0 || blend != 0 || group.isolate();
+    if needs_layer {
         commands.push(SvgCommand {
-            kind: 2,
-            index: 0,
+            kind: PUSH_OPACITY,
+            index: blend,
             opacity,
         });
     }
     for node in group.children() {
         match node {
-            usvg::Node::Group(g) => append_subtree_commands(g, base, out, commands, depth + 1),
+            usvg::Node::Group(g) => {
+                append_subtree_commands(g, &transform, out, commands, depth + 1)
+            }
             usvg::Node::Path(p) => {
-                if let Some(sp) = convert_path(p, base, &p.abs_transform()) {
-                    commands.push(SvgCommand {
-                        kind: 0,
-                        index: out.len() as u32,
-                        opacity: 1.0,
-                    });
+                if let Some(sp) = convert_path(p, transform) {
+                    commands.push(indexed_command(DRAW_PATH, out.len()));
                     out.push(sp);
                 }
             }
@@ -2316,7 +3061,7 @@ fn append_subtree_commands(
             usvg::Node::Image(_) | usvg::Node::Text(_) => {}
         }
     }
-    if opacity != 1.0 {
+    if needs_layer {
         close_opacity_layer(commands, layer_start);
     }
 }
@@ -2336,6 +3081,9 @@ fn convert_image(
     image_budget: &mut usize,
     expansion_budget: &mut ExpansionBudget,
 ) -> Result<Option<SvgImage>, String> {
+    if !img.is_visible() {
+        return Ok(None);
+    }
     let (data, format) = match img.kind() {
         usvg::ImageKind::PNG(d) => (d.as_ref(), SvgImageFormat::Png),
         usvg::ImageKind::JPEG(d) => (d.as_ref(), SvgImageFormat::Jpeg),
@@ -2376,7 +3124,6 @@ fn convert_image(
         matrix: transform_to_vec6(&t),
         data,
         format,
-        clips: ctx.clips.clone(),
         mask: ctx.mask.clone(),
         blur: ctx.blur.clone(),
     }))
@@ -2397,6 +3144,17 @@ fn map(t: &Transform, p: Point) -> (f32, f32) {
 fn transform_to_vec6(t: &Transform) -> Vec<f32> {
     vec![t.sx, t.ky, t.kx, t.sy, t.tx, t.ty]
 }
+
+/// Wire verb for beginning a contour. / 开始轮廓的 wire 动词。
+const WIRE_MOVE_TO: u8 = 0;
+/// Wire verb for a straight segment. / 直线段的 wire 动词。
+const WIRE_LINE_TO: u8 = 1;
+/// Wire verb for a quadratic curve. / 二次贝塞尔曲线的 wire 动词。
+const WIRE_QUAD_TO: u8 = 2;
+/// Wire verb for a cubic curve. / 三次贝塞尔曲线的 wire 动词。
+const WIRE_CUBIC_TO: u8 = 3;
+/// Wire verb for closing a contour. / 闭合轮廓的 wire 动词。
+const WIRE_CLOSE: u8 = 4;
 
 /// Appends [p]'s segments, mapped through [t], onto [verbs]/[points].
 ///
@@ -2424,16 +3182,15 @@ fn transform_to_vec6(t: &Transform) -> Vec<f32> {
 /// `Map<slice::Iter<_>, _>` 实现了 `TrustedLen`，`extend` 因此走 std 的
 /// `extend_trusted` 分支——只做一次精确 `reserve`，随后用裸指针写入，
 /// 每个元素都不再有容量检查与长度自增。
-fn append_segments(p: &usvg::Path, t: &Transform, verbs: &mut Vec<u8>, points: &mut Vec<f32>) {
+fn append_segments(data: &Path, t: &Transform, verbs: &mut Vec<u8>, points: &mut Vec<f32>) {
     use usvg::tiny_skia_path::PathVerb;
 
-    let data = p.data();
     verbs.extend(data.verbs().iter().map(|v| match v {
-        PathVerb::Move => 0u8,
-        PathVerb::Line => 1,
-        PathVerb::Quad => 2,
-        PathVerb::Cubic => 3,
-        PathVerb::Close => 4,
+        PathVerb::Move => WIRE_MOVE_TO,
+        PathVerb::Line => WIRE_LINE_TO,
+        PathVerb::Quad => WIRE_QUAD_TO,
+        PathVerb::Cubic => WIRE_CUBIC_TO,
+        PathVerb::Close => WIRE_CLOSE,
     }));
     append_mapped_points(t, data.points(), points);
 }
@@ -2509,16 +3266,32 @@ fn append_mapped_points(t: &Transform, src: &[Point], out: &mut Vec<f32>) {
 ///
 /// 返回值的 [SvgPath::effects] 只带自身的填充/描边图案（如果有）——继承的
 /// 裁剪/遮罩/模糊由 [collect] 按分组上下文并入。
-fn convert_path(p: &usvg::Path, base: &Transform, node_abs: &Transform) -> Option<SvgPath> {
-    let t = base.pre_concat(*node_abs);
+fn convert_path(p: &usvg::Path, transform: Transform) -> Option<SvgPath> {
+    let geometry = prepare_path_geometry(p, transform)?;
+    let primary = geometry.primary(p);
+    let t = geometry.transform;
+    let mut stroke_geometry = None;
+    if geometry.fill.is_some() {
+        if let Some(path) = &geometry.expanded {
+            let mut outline = SvgStrokeGeometry {
+                verbs: Vec::new(),
+                points: Vec::new(),
+            };
+            append_segments(path, &t, &mut outline.verbs, &mut outline.points);
+            if !outline.points.iter().all(|v| v.is_finite()) {
+                return None;
+            }
+            stroke_geometry = Some(outline);
+        }
+    }
     let mut verbs = Vec::new();
     let mut points = Vec::new();
-    append_segments(p, &t, &mut verbs, &mut points);
+    append_segments(primary, &t, &mut verbs, &mut points);
     if !points.iter().all(|v| v.is_finite()) {
         return None;
     }
 
-    let (has_fill, fill_argb, even_odd, fill_gradient, fill_pattern) = match p.fill() {
+    let (has_fill, fill_argb, even_odd, fill_gradient, fill_pattern) = match geometry.fill {
         Some(f) => {
             let (argb, gradient, pattern) = resolve_paint(f.paint(), &t, f.opacity().get());
             (
@@ -2531,14 +3304,20 @@ fn convert_path(p: &usvg::Path, base: &Transform, node_abs: &Transform) -> Optio
         }
         None => (false, 0, false, None, None),
     };
-    let (has_stroke, stroke_argb, stroke_width, stroke_gradient, stroke_pattern) = match p.stroke()
-    {
-        Some(s) => {
-            let (argb, gradient, pattern) = resolve_paint(s.paint(), &t, s.opacity().get());
-            (true, argb, s.width().get(), gradient, pattern)
-        }
-        None => (false, 0, 0.0, None, None),
+    let (stroke_argb, stroke_gradient, stroke_pattern) = match geometry.stroke {
+        Some(s) => resolve_paint(s.paint(), &t, s.opacity().get()),
+        None => (0, None, None),
     };
+    let stroke_style = (geometry.flags != 0
+        || geometry.miter_limit != DEFAULT_MITER_LIMIT
+        || geometry.stroke_matrix.is_some()
+        || stroke_geometry.is_some())
+    .then(|| SvgStrokeStyle {
+        flags: geometry.flags,
+        miter_limit: geometry.miter_limit,
+        matrix: geometry.stroke_matrix.as_ref().map(transform_to_vec6),
+        geometry: stroke_geometry,
+    });
 
     let stroke_first = matches!(p.paint_order(), usvg::PaintOrder::StrokeAndFill);
 
@@ -2548,33 +3327,145 @@ fn convert_path(p: &usvg::Path, base: &Transform, node_abs: &Transform) -> Optio
         has_fill,
         fill_argb,
         even_odd,
-        has_stroke,
+        has_stroke: geometry.stroke.is_some(),
         stroke_argb,
-        stroke_width,
+        stroke_width: geometry.stroke_width,
+        stroke_style,
         stroke_first,
         fill_gradient,
         stroke_gradient,
-        effects: SvgEffects::some_if_present(fill_pattern, stroke_pattern, Vec::new(), None, None),
+        effects: SvgEffects::some_if_present(fill_pattern, stroke_pattern, None, None),
     })
+}
+
+/// Geometry shared by the complexity count and wire conversion. / 复杂度统计和跨 FFI 转换共用的几何。
+struct PathGeometry<'a> {
+    /// Fill that covers a nondegenerate contour. / 覆盖非退化轮廓的填充。
+    fill: Option<&'a usvg::Fill>,
+    /// Stroke that survives expansion. / 展开后仍可绘制的描边。
+    stroke: Option<&'a usvg::Stroke>,
+    /// Transform baked into the geometry. / 烘焙进几何的变换。
+    transform: Transform,
+    /// Affine transform deferred to stroke replay. / 推迟到描边回放的仿射变换。
+    stroke_matrix: Option<Transform>,
+    /// Stroke width in the geometry's coordinate system. / 几何坐标系中的描边宽度。
+    stroke_width: f32,
+    /// Stroke cap, join and outline bits. / 描边端点、连接和轮廓位。
+    flags: u8,
+    /// Stroke join miter limit. / 描边连接的斜接限制。
+    miter_limit: f32,
+    /// Expanded dashes or stroke outline, when required. / 按需展开的虚线或描边轮廓。
+    expanded: Option<Path>,
+}
+
+impl PathGeometry<'_> {
+    /// Selects the point stream counted by the Dart raster cache. / 选取 Dart 位图缓存计数的点流。
+    fn primary<'a>(&'a self, path: &'a usvg::Path) -> &'a Path {
+        if self.fill.is_none() {
+            self.expanded.as_ref().unwrap_or_else(|| path.data())
+        } else {
+            path.data()
+        }
+    }
+}
+
+/// Resolves drawable geometry before emitting coordinates or paint. / 在生成坐标和画笔前确定可绘制几何。
+fn prepare_path_geometry(p: &usvg::Path, transform: Transform) -> Option<PathGeometry<'_>> {
+    if !p.is_visible() {
+        return None;
+    }
+    // SVG fills enclose an area; Skia can leave coverage on a collapsed open contour.
+    // SVG 填充需要面积，Skia 可能在退化的开放轮廓上留下覆盖率。
+    let fill = p.fill().filter(|_| {
+        let bounds = p.data().bounds();
+        bounds.width() > 0.0 && bounds.height() > 0.0
+    });
+    let stroke = p.stroke();
+    let mut t = transform;
+    let mut stroke_matrix = None;
+    let mut stroke_width = 0.0;
+    let mut flags = 0;
+    let mut miter_limit = DEFAULT_MITER_LIMIT;
+    let mut dash_or_outline = None;
+    let mut has_stroke = stroke.is_some();
+    if let Some(s) = stroke {
+        if let Some(scale) = stroke_scale(transform) {
+            stroke_width = s.width().get() * scale;
+            if !stroke_width.is_finite() || stroke_width == 0.0 {
+                return None;
+            }
+        } else {
+            if transform.invert().is_none() {
+                return None;
+            }
+            stroke_width = s.width().get();
+            stroke_matrix = Some(transform);
+            t = Transform::default();
+        }
+        flags = stroke_flags(s);
+        miter_limit = s.miterlimit().get();
+        if s.dasharray().is_some() || flags & STROKE_OUTLINE != 0 {
+            let mut style = s.to_tiny_skia();
+            let scale = PathStroker::compute_resolution_scale(&transform);
+            let dashed = style.dash.take().map(|dash| p.data().dash(&dash, scale));
+            let source = match &dashed {
+                Some(path) => path.as_ref(),
+                None => Some(p.data()),
+            };
+            if flags & STROKE_OUTLINE != 0 {
+                dash_or_outline = source.and_then(|path| path.stroke(&style, scale));
+            } else {
+                dash_or_outline = dashed.flatten();
+            }
+            has_stroke = dash_or_outline.is_some();
+        }
+    }
+    if fill.is_none() && !has_stroke {
+        return None;
+    }
+    Some(PathGeometry {
+        fill,
+        stroke: stroke.filter(|_| has_stroke),
+        transform: t,
+        stroke_matrix,
+        stroke_width,
+        flags,
+        miter_limit,
+        expanded: dash_or_outline,
+    })
+}
+
+/// The default SVG miter limit. / SVG 默认斜接限制。
+const DEFAULT_MITER_LIMIT: f32 = 4.0;
+
+/// Indicates a stroke to draw as a filled outline. / 标记需要以填充轮廓绘制的描边。
+const STROKE_OUTLINE: u8 = 1 << 4;
+
+/// Returns the uniform scale of a rotation or reflection. / 返回旋转或反射矩阵中的均匀缩放。
+fn stroke_scale(t: Transform) -> Option<f32> {
+    ((t.sx == t.sy && t.ky == -t.kx) || (t.sx == -t.sy && t.ky == t.kx)).then(|| t.sx.hypot(t.ky))
+}
+
+/// Packs the line cap, join and outline marker for Flutter. / 打包 Flutter 重放所需的端点、连接和轮廓标记。
+fn stroke_flags(stroke: &usvg::Stroke) -> u8 {
+    let cap = match stroke.linecap() {
+        usvg::LineCap::Butt => 0,
+        usvg::LineCap::Round => 1,
+        usvg::LineCap::Square => 2,
+    };
+    let join = match stroke.linejoin() {
+        usvg::LineJoin::Miter => 0,
+        usvg::LineJoin::Round => 1 << 2,
+        usvg::LineJoin::Bevel => 2 << 2,
+        usvg::LineJoin::MiterClip => STROKE_OUTLINE,
+    };
+    cap | join
 }
 
 /// Builds an [SvgPattern] when [paint] is a `<pattern>` paint server.
 ///
-/// usvg has already normalized `patternUnits`/`patternContentUnits` to user
-/// space by the time the tree is public, so `rect()` and the tile contents
-/// share the pattern's local space; [abs] (the referencing path's absolute
-/// transform) composed with the pattern's own `transform()` maps that space
-/// into the display list's absolute space.
-/// Tile replay preserves leaf transforms (see [append_subtree_paths_at_depth]);
-/// objectBoundingBox content units still have a pre-existing rendering defect.
-///
-/// 当 [paint] 是 `<pattern>` paint server 时构建 [SvgPattern]。
-///
-/// 树公开时 usvg 已把 `patternUnits`/`patternContentUnits` 归一到用户空间，因此
-/// `rect()` 与贴片内容共享图案的局部空间；[abs]（引用路径的绝对变换）与图案
-/// 自身的 `transform()` 组合后，即可把该空间映射到显示列表的绝对空间。
-/// 贴片重放保留叶子变换（见 [append_subtree_paths_at_depth]）；objectBoundingBox
-/// 内容单位仍有既有的渲染缺陷。
+/// usvg resolves tile placement separately from its origin-relative content.
+/// usvg 分别解析贴片的位置和以贴片原点为基准的内容。
 fn build_pattern(paint: &usvg::Paint, abs: &Transform) -> Option<SvgPattern> {
     let usvg::Paint::Pattern(pattern) = paint else {
         return None;
@@ -2606,63 +3497,34 @@ fn build_pattern(paint: &usvg::Paint, abs: &Transform) -> Option<SvgPattern> {
     })
 }
 
-/// Builds an [SvgGradient] when [paint] is a linear/radial gradient, resolving
-/// its geometry into the same absolute space as the path's own points.
-///
-/// [abs] is the path's `abs_transform()`. The gradient's own `transform()`
-/// (which usvg has already pre-multiplied with the `objectBoundingBox`→bbox
-/// scale, verified empirically against `resvg`'s rasterized output — see
-/// xvg CLAUDE.md for the investigation) is combined via
-/// `abs.pre_concat(gradient.transform())`, matching `abs.map(gradient
-/// .transform().map(point))` — i.e. gradient-local point → gradient's resolved
-/// user space → this path's absolute space, the same chain [convert_path]
-/// uses for its own geometry.
-///
-/// `Linear` bakes this combined transform directly into its two endpoints
-/// (an affine map is fully determined by where it sends two points). `Radial`
-/// cannot do the same for `r` (a scalar can't capture an anisotropic bbox
-/// scale turning the circle into an ellipse), so it ships the combined
-/// transform as a matrix instead, for the Dart side to apply via
-/// `ui.Gradient.radial`'s `matrix4`.
-///
-/// 当 [paint] 是线性/径向渐变时构建 [SvgGradient]，把其几何解析到与路径自身
-/// 点集相同的绝对空间。
-///
-/// [abs] 是路径的 `abs_transform()`。渐变自身的 `transform()`（usvg 已把
-/// `objectBoundingBox`→bbox 缩放预乘在内，已通过对照 `resvg` 光栅化输出做过
-/// 实测验证——调查过程见 xvg CLAUDE.md）通过
-/// `abs.pre_concat(gradient.transform())` 组合，等价于
-/// `abs.map(gradient.transform().map(point))`——即渐变局部坐标点 → 渐变已解析
-/// 的用户空间 → 该路径的绝对空间，与 [convert_path] 处理自身几何的链路一致。
-///
-/// `Linear` 把该组合变换直接烘焙进两个端点（仿射变换由其对两点的映射结果
-/// 完全确定）。`Radial` 无法对 `r` 做同样处理（标量无法表达把圆变成椭圆的
-/// 非均匀 bbox 缩放），因此改为把组合变换以矩阵形式传出，供 Dart 侧通过
-/// `ui.Gradient.radial` 的 `matrix4` 应用。
+/// Preserves the gradient's coordinate system so replay can transform the whole shader.
+/// 保留渐变的坐标系，让回放能对整个 shader 应用变换。
 fn build_gradient(paint: &usvg::Paint, abs: &Transform, opacity: f32) -> Option<SvgGradient> {
     match paint {
         usvg::Paint::LinearGradient(lg) => {
             let combined = abs.pre_concat(lg.transform());
-            let (x1, y1) = map(&combined, Point::from_xy(lg.x1(), lg.y1()));
-            let (x2, y2) = map(&combined, Point::from_xy(lg.x2(), lg.y2()));
-            if ![x1, y1, x2, y2].iter().all(|v| v.is_finite()) {
+            if !combined.is_finite() {
                 return None;
             }
             Some(SvgGradient {
                 kind: 0,
-                x1,
-                y1,
-                x2,
-                y2,
+                x1: lg.x1(),
+                y1: lg.y1(),
+                x2: lg.x2(),
+                y2: lg.y2(),
                 radius: 0.0,
-                matrix: Vec::new(),
+                matrix: if combined.is_identity() {
+                    Vec::new()
+                } else {
+                    transform_to_vec6(&combined)
+                },
                 stops: convert_gradient_stops(lg.stops(), opacity),
                 spread: spread_to_u8(lg.spread_method()),
             })
         }
         usvg::Paint::RadialGradient(rg) => {
             let combined = abs.pre_concat(rg.transform());
-            if !transform_to_vec6(&combined).iter().all(|v| v.is_finite()) {
+            if !combined.is_finite() {
                 return None;
             }
             Some(SvgGradient {
@@ -2672,7 +3534,11 @@ fn build_gradient(paint: &usvg::Paint, abs: &Transform, opacity: f32) -> Option<
                 x2: rg.cx(),
                 y2: rg.cy(),
                 radius: rg.r().get(),
-                matrix: transform_to_vec6(&combined),
+                matrix: if combined.is_identity() {
+                    Vec::new()
+                } else {
+                    transform_to_vec6(&combined)
+                },
                 stops: convert_gradient_stops(rg.stops(), opacity),
                 spread: spread_to_u8(rg.spread_method()),
             })
@@ -2691,7 +3557,8 @@ fn convert_gradient_stops(stops: &[usvg::Stop], opacity: f32) -> Vec<SvgGradient
         .iter()
         .map(|s| {
             let c = s.color();
-            let a = ((s.opacity().get() * opacity).clamp(0.0, 1.0) * 255.0).round() as u32;
+            let a = ((s.opacity().get() * opacity).clamp(0.0, 1.0) * OPAQUE_ALPHA as f32).round()
+                as u32;
             SvgGradientStop {
                 offset: s.offset().get(),
                 color_argb: argb(a, c.red, c.green, c.blue),
@@ -2748,7 +3615,7 @@ fn paint_argb(paint: &usvg::Paint, opacity: f32) -> u32 {
         usvg::Paint::RadialGradient(rg) => stop_rgb(rg.stops()),
         usvg::Paint::Pattern(_) => (128, 128, 128),
     };
-    let a = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let a = (opacity.clamp(0.0, 1.0) * OPAQUE_ALPHA as f32).round() as u32;
     argb(a, r, g, b)
 }
 
@@ -2878,6 +3745,64 @@ fn concat(a: svgtypes::Transform, b: svgtypes::Transform) -> svgtypes::Transform
 mod tests {
     use super::*;
 
+    /// Keeps explicit vector parsing available for a CPU-eligible source. / CPU 可处理的图稿仍可显式生成向量场景。
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn explicit_vector_parse_keeps_gpu_scene_for_cpu_eligible_source() {
+        const SOURCE: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='2' height='3'><rect width='2' height='3' fill='currentColor'/></svg>";
+        const COLOR: u32 = 0xff24_579a;
+        const THRESHOLD: u32 = 1;
+        let prepared = prepare_svg(SOURCE.into(), Some(COLOR), THRESHOLD, THRESHOLD).unwrap();
+        assert!(prepared.source.is_some());
+        assert!(prepared.scene.is_none());
+
+        let scene = parse_svg(SOURCE.into(), Some(COLOR)).unwrap();
+        assert_eq!((scene.width, scene.height), (2.0, 3.0));
+        assert_eq!(scene.paths.len(), 1);
+        assert_eq!(scene.paths[0].fill_argb, COLOR);
+    }
+
+    /// Keeps the standalone SVG viewport independent of painted extent. / 独立 SVG 固有视口不随绘制范围改变。
+    #[test]
+    fn static_svg_without_dimensions_uses_default_viewport() {
+        let scene = parse_svg(
+            "<svg xmlns='http://www.w3.org/2000/svg'><rect width='500' height='400'/></svg>".into(),
+            None,
+        )
+        .unwrap();
+        assert_eq!((scene.width, scene.height), (300.0, 150.0));
+        let bounds = scene.content_bounds.unwrap();
+        assert_eq!((bounds.right, bounds.bottom), (500.0, 400.0));
+    }
+
+    /// The default viewport does not create source attributes for CSS. / 默认视口不会在 CSS 中产生原先缺失的源属性。
+    #[test]
+    fn default_viewport_preserves_css_attribute_selector_matching() {
+        let scene = parse_svg(
+            "<svg xmlns='http://www.w3.org/2000/svg'><style>svg[width] rect, svg[height] rect, svg[viewBox] > rect { fill: red } svg[viewBox] > svg[viewBox] rect { fill: red } svg[viewBox] + rect { fill: red } svg[viewBox] > svg rect { fill: red }</style><rect width='50%' height='50%'/></svg>".into(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (scene.width, scene.height),
+            (DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT)
+        );
+        assert_eq!(scene.paths[0].fill_argb, 0xff000000);
+        let bounds = scene.content_bounds.unwrap();
+        assert_eq!((bounds.right, bounds.bottom), (150.0, 75.0));
+    }
+
+    /// Keeps a preexisting alias from matching the synthetic viewport. / 不让原有别名匹配合成视口。
+    #[test]
+    fn root_viewport_alias_skips_existing_selector_names() {
+        let source = "<svg xmlns='http://www.w3.org/2000/svg' data-xvg-source-viewbox-0='old'><style>svg[viewBox] rect {fill:red} svg[data-xvg-source-viewbox-0] rect {stroke:blue}</style><rect width='50%' height='50%'/></svg>";
+        let scene = parse_svg(source.into(), None).unwrap();
+        let path = &scene.paths[0];
+        assert_eq!(path.fill_argb, 0xff000000);
+        assert_eq!(path.stroke_argb, 0xff0000ff);
+        assert_eq!(fresh_viewbox_alias(source), "data-xvg-source-viewbox-1");
+    }
+
     /// 解析静态测试内容，统一 viewport。
     fn opacity_scene(content: &str) -> SvgScene {
         parse_svg(
@@ -2892,7 +3817,7 @@ mod tests {
     #[test]
     fn opacity_commands_preserve_group_and_element_boundaries() {
         let scene = opacity_scene("<g opacity='.5'><rect width='30' height='30'/><rect x='10' width='30' height='30' opacity='.5' fill-opacity='.5'/></g><rect y='35' width='40' height='5'/>");
-        let commands = &scene.commands;
+        let commands = &scene.display_list.as_ref().unwrap().commands;
         assert_eq!(
             commands.iter().map(|c| c.kind).collect::<Vec<_>>(),
             [2, 0, 2, 0, 3, 3, 0]
@@ -2928,11 +3853,11 @@ mod tests {
         assert!(commands.is_empty());
         assert!(
             opacity_scene("<g opacity='1'><rect width='10' height='10'/></g>")
-                .commands
-                .is_empty()
+                .display_list
+                .is_none()
         );
         let scene = opacity_scene("<rect width='10' height='10' opacity='.5'/>");
-        assert_eq!(scene.commands.len(), 3);
+        assert_eq!(scene.display_list.unwrap().commands.len(), 3);
     }
 
     #[test]
@@ -2955,12 +3880,13 @@ mod tests {
     fn opacity_commands_include_images_and_root() {
         let source = IMAGE_SVG.replace("<svg ", "<svg opacity='.5' ");
         let scene = parse_svg(source, None).unwrap();
+        let commands = scene.display_list.unwrap().commands;
         assert_eq!(
-            scene.commands.iter().map(|c| c.kind).collect::<Vec<_>>(),
+            commands.iter().map(|c| c.kind).collect::<Vec<_>>(),
             [2, 1, 3]
         );
-        assert_eq!(scene.commands[0].opacity, 0.5);
-        assert_eq!(scene.commands[1].index, 0);
+        assert_eq!(commands[0].opacity, 0.5);
+        assert_eq!(commands[1].index, 0);
     }
 
     /// 空 opacity 组不能随遮罩或图案引用放大命令数。
@@ -2996,7 +3922,8 @@ mod tests {
                             })
                             .sum()
                     }
-                    assert_eq!(scene.commands.len() + count(&scene.paths), 0, "{effect}");
+                    assert!(scene.display_list.is_none(), "{effect}");
+                    assert_eq!(count(&scene.paths), 0, "{effect}");
                 }
                 Err(error) => assert_eq!(error, EXPANSION_ERROR, "{effect}"),
             }
@@ -3037,7 +3964,7 @@ mod tests {
         let scene =
             opacity_scene("<g opacity='0'><g opacity='.5'><rect width='40' height='40'/></g></g>");
         assert!(scene.paths.is_empty());
-        assert!(scene.commands.is_empty());
+        assert!(scene.display_list.is_none());
         let scene = opacity_scene("<defs><mask id='m'><g opacity='0'><rect width='40' height='40'/></g><rect width='40' height='40' fill='white'/></mask><pattern id='p' patternUnits='userSpaceOnUse' width='40' height='40'><g opacity='0'><rect width='40' height='40'/></g><rect width='40' height='40'/></pattern></defs><rect width='40' height='40' fill='url(#p)' mask='url(#m)'/>");
         let effects = scene.paths[0].effects.as_ref().unwrap();
         let mask = effects.mask.as_ref().unwrap();
@@ -3063,19 +3990,21 @@ mod tests {
         );
         assert!(paths.is_empty());
         assert!(commands.is_empty());
+        let mut display_list = SvgDisplayList::empty();
         collect(
             tree.root(),
             &Inherited::default(),
             &mut paths,
             &mut Vec::new(),
-            &mut commands,
+            &mut display_list,
             MAX_DEPTH - 1,
             &mut 0,
             &mut ExpansionBudget::default(),
+            &mut SceneBounds::default(),
         )
         .unwrap();
         assert!(paths.is_empty());
-        assert!(commands.is_empty());
+        assert!(display_list.commands.is_empty());
     }
 
     /// 检查根背景两种声明写法的绝对坐标包围盒。
@@ -3959,7 +4888,6 @@ mod tests {
             parent.effects = SvgEffects::some_if_present(
                 None,
                 None,
-                Vec::new(),
                 Some(SvgMask {
                     kind: 0,
                     x: 0.0,
@@ -4253,10 +5181,13 @@ mod tests {
             .unwrap();
     }
 
+    /// Encodes a scene for wire regressions. / 编码场景，供 FFI 逐字节对照。
     fn wire_bytes(source: &str) -> Vec<u8> {
         use crate::frb_generated::SseEncode;
         let mut ser = flutter_rust_bridge::for_generated::SseSerializer::new();
-        parse_svg(source.into(), None).unwrap().sse_encode(&mut ser);
+        super::parse_svg(source.into(), None)
+            .unwrap()
+            .sse_encode(&mut ser);
         ser.cursor.into_inner()
     }
 
@@ -4275,11 +5206,10 @@ mod tests {
             // including the surviving clip/mask, rather than stripping attributes.
             let tree = usvg::Tree::from_str(&source, usvg_options()).unwrap();
             let expected = scene_from_tree(&tree);
-            let effects = expected.paths[0].effects.as_ref().unwrap();
             assert!(if attr == "mask" {
-                effects.mask.is_some()
+                expected.paths[0].effects.as_ref().unwrap().mask.is_some()
             } else {
-                !effects.clips.is_empty()
+                !expected.display_list.as_ref().unwrap().clips.is_empty()
             });
             let mut ser = flutter_rust_bridge::for_generated::SseSerializer::new();
             expected.sse_encode(&mut ser);
@@ -4643,8 +5573,40 @@ mod tests {
                 hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
             }
         }
-        // 新增的空 commands 长度也属于 SSE 载荷。
-        assert_eq!(hash, 0x9e3ca7e4b26bf30b, "full SSE wire bytes changed");
+        assert_eq!(hash, 0x953a340b4ee3368f, "full SSE wire bytes changed");
+    }
+
+    /// Verifies the existing empty fields and the fixed-size bound. / 验证已有空字段和定长边界。
+    #[test]
+    fn ordinary_icon_has_no_display_list_payload() {
+        use crate::frb_generated::SseEncode;
+        let scene = parse_svg(CIRCLE_SVG.into(), None).unwrap();
+        assert!(scene.display_list.is_none());
+        assert!(scene.paths[0].stroke_style.is_none());
+        let mut prefix = flutter_rust_bridge::for_generated::SseSerializer::new();
+        scene.width.sse_encode(&mut prefix);
+        scene.height.sse_encode(&mut prefix);
+        scene.paths.sse_encode(&mut prefix);
+        let wire = wire_bytes(CIRCLE_SVG);
+        // 一个空值标记，接一个四字节的空图片列表长度。
+        [0u8; 5]
+            .into_iter()
+            .for_each(|byte| byte.sse_encode(&mut prefix));
+        assert!(wire.starts_with(prefix.cursor.get_ref()));
+        let bounds = scene
+            .content_bounds
+            .as_ref()
+            .expect("icon has content bounds");
+        let suffix = &wire[prefix.cursor.get_ref().len()..];
+        assert_eq!(suffix.len(), 1 + 4 * std::mem::size_of::<f32>());
+        assert_eq!(suffix[0], 1);
+        for (bytes, edge) in
+            suffix[1..]
+                .chunks_exact(4)
+                .zip([bounds.left, bounds.top, bounds.right, bounds.bottom])
+        {
+            assert_eq!(bytes, edge.to_ne_bytes());
+        }
     }
 
     fn expansion_source(shapes: usize, outputs: usize, effect: &str) -> String {
@@ -4707,8 +5669,7 @@ mod tests {
         };
         let mut budget = ExpansionBudget {
             points: MAX_EXPANSION_POINTS,
-            paths: 0,
-            commands: 0,
+            ..Default::default()
         };
         let mut image_bytes = 64 * 1024 * 1024;
         let (image, parent) = find_image(tree.root());
@@ -4732,20 +5693,40 @@ mod tests {
         for (effect, shapes, outputs) in [("mask", 100, 999), ("clip-path", 2000, 499)] {
             let scene = parse_svg(expansion_source(shapes, outputs, effect), None).unwrap();
             assert_eq!(scene.paths.len(), outputs);
+            if effect == "clip-path" {
+                let list = scene.display_list.as_ref().unwrap();
+                assert_eq!(list.clips.len(), 1);
+                assert_eq!(list.commands.len(), outputs + 4);
+                assert_eq!(list.commands[1].kind, PUSH_OPACITY);
+                assert_eq!(list.clips[0].points.len(), shapes * 8);
+                assert!(list.clips[0]
+                    .points
+                    .chunks_exact(8)
+                    .all(|p| p == scene.paths[0].points));
+            }
             for path in &scene.paths {
                 assert_eq!(path.points, vec![0., 0., 10., 0., 10., 10., 0., 10.]);
-                let e = path.effects.as_ref().unwrap();
                 if effect == "mask" {
-                    let mask = e.mask.as_ref().unwrap();
+                    let mask = path.effects.as_ref().unwrap().mask.as_ref().unwrap();
                     assert_eq!(mask.paths.len(), shapes);
                     assert!(mask.paths.iter().all(|p| p.points == path.points));
                 } else {
-                    assert_eq!(e.clips.len(), 1);
-                    assert_eq!(e.clips[0].points.len(), shapes * 8);
-                    assert!(e.clips[0].points.chunks_exact(8).all(|p| p == path.points));
+                    assert!(path.effects.is_none());
                 }
             }
         }
+    }
+
+    /// 不重复存储裁剪几何后，仍限制大量带裁剪的兄弟分组。
+    #[test]
+    fn audit_clip_group_commands_are_budgeted() {
+        let groups = "<g clip-path='url(#c)'><rect width='5' height='5'/></g>"
+            .repeat(MAX_EXPANSION_COMMANDS / 2 + 1);
+        let source = format!("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><defs><clipPath id='c'><rect width='5' height='5'/></clipPath></defs>{groups}</svg>");
+        assert_eq!(
+            parse_svg(source, None).err().as_deref(),
+            Some(EXPANSION_ERROR)
+        );
     }
 
     #[test]
@@ -4949,10 +5930,11 @@ mod tests {
                 &Inherited::default(),
                 &mut paths,
                 &mut images,
-                &mut Vec::new(),
+                &mut SvgDisplayList::empty(),
                 depth,
                 &mut (64 * 1024 * 1024),
                 &mut ExpansionBudget::default(),
+                &mut SceneBounds::default(),
             )
             .unwrap();
             assert_eq!(paths.len(), usize::from(depth < MAX_DEPTH));
@@ -4973,10 +5955,7 @@ mod tests {
     fn audit_extreme_depth_subprocess() {
         if let Some(kind) = std::env::var_os("XVG_EXTREME_CHILD") {
             let kind = kind.to_str().unwrap();
-            let depth: usize = std::env::var("XVG_EXTREME_DEPTH")
-                .unwrap()
-                .parse()
-                .unwrap();
+            let depth: usize = std::env::var("XVG_EXTREME_DEPTH").unwrap().parse().unwrap();
             let shape = "<rect width='1' height='1'/>";
             let body = if kind == "groups" {
                 format!(
@@ -5325,11 +6304,7 @@ mod tests {
             <path d="M0 0 L24 0 L24 24 L0 24 Z" fill="#000000" clip-path="url(#c)"/>
         </svg>"##;
         let scene = parse_svg(svg.to_string(), None).expect("valid svg should parse");
-        let clips = &scene.paths[0]
-            .effects
-            .as_ref()
-            .expect("path should carry a clip effect")
-            .clips;
+        let clips = &scene.display_list.as_ref().unwrap().clips;
         assert_eq!(clips.len(), 1);
         assert!(
             !clips[0].even_odd,
@@ -5563,13 +6538,20 @@ mod tests {
     </svg>"##;
 
     #[test]
-    fn clip_path_is_carried_on_the_clipped_path() {
+    fn clip_path_is_addressed_in_the_scene() {
         let scene = parse_svg(CLIP_SVG.to_string(), None).expect("valid svg should parse");
         assert_eq!(scene.paths.len(), 1);
-        let path = &scene.paths[0];
-        let clips = &path.effects.as_ref().expect("expected effects").clips;
-        assert_eq!(clips.len(), 1, "expected exactly one inherited clip region");
-        let clip = &clips[0];
+        assert!(scene.paths[0].effects.is_none());
+        let list = scene.display_list.unwrap();
+        assert_eq!(list.clips.len(), 1);
+        assert_eq!(
+            list.commands
+                .iter()
+                .map(|c| (c.kind, c.index))
+                .collect::<Vec<_>>(),
+            [(PUSH_CLIP, 0), (DRAW_PATH, 0), (POP_CLIP, 0)]
+        );
+        let clip = &list.clips[0];
         assert!(!clip.verbs.is_empty(), "clip geometry must not be empty");
         // The clip rect spans x in [0, 50]; its points are already absolute.
         // 裁剪矩形 x 范围为 [0, 50]；其坐标已是绝对空间。
@@ -5593,18 +6575,87 @@ mod tests {
         </svg>"##;
         let scene = parse_svg(svg.to_string(), None).expect("valid svg should parse");
         assert_eq!(scene.paths.len(), 2);
-        for path in &scene.paths {
-            assert_eq!(
-                path.effects.as_ref().expect("expected effects").clips.len(),
-                1,
-                "every descendant inherits the group clip"
-            );
-        }
+        assert!(scene.paths.iter().all(|path| path.effects.is_none()));
+        let list = scene.display_list.unwrap();
+        assert_eq!(list.clips.len(), 1);
+        assert_eq!(
+            list.commands
+                .iter()
+                .map(|c| (c.kind, c.index))
+                .collect::<Vec<_>>(),
+            [
+                (PUSH_CLIP, 0),
+                (PUSH_OPACITY, 0),
+                (DRAW_PATH, 0),
+                (DRAW_PATH, 1),
+                (POP_OPACITY, 0),
+                (POP_CLIP, 0)
+            ]
+        );
+    }
+
+    /// 每个求交区域独占一对边界，透明度层和兄弟绘制各自闭合。
+    #[test]
+    fn clip_commands_wrap_opacity_and_intersect_all_regions() {
+        let scene = opacity_scene("<defs><clipPath id='i'><rect width='8' height='8'/></clipPath><clipPath id='o' clip-path='url(#i)'><rect x='3' width='10' height='10'/></clipPath><clipPath id='s'><rect width='20' height='20'/></clipPath></defs><g clip-path='url(#o)' opacity='.5'><rect width='20' height='20'/></g><g clip-path='url(#s)'><rect width='20' height='20'/></g><rect width='40' height='40'/>");
+        let list = scene.display_list.unwrap();
+        assert_eq!(list.clips.len(), 3);
+        assert_eq!(
+            list.commands
+                .iter()
+                .map(|c| (c.kind, c.index))
+                .collect::<Vec<_>>(),
+            [
+                (PUSH_CLIP, 0),
+                (PUSH_CLIP, 1),
+                (PUSH_OPACITY, 0),
+                (DRAW_PATH, 0),
+                (POP_OPACITY, 0),
+                (POP_CLIP, 1),
+                (POP_CLIP, 0),
+                (PUSH_CLIP, 2),
+                (DRAW_PATH, 1),
+                (POP_CLIP, 2),
+                (DRAW_PATH, 2),
+            ]
+        );
+    }
+
+    /// 达到深度边界时，未绘制的子树同时回收裁剪几何与命令。
+    #[test]
+    fn truncated_clip_subtree_reclaims_its_region() {
+        let source = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><defs><clipPath id='c'><rect width='20' height='30'/></clipPath></defs><g clip-path='url(#c)' opacity='.5'><g opacity='.8'><rect width='40' height='40'/></g></g></svg>";
+        let tree = usvg::Tree::from_str(source, usvg_options()).unwrap();
+        let usvg::Node::Group(group) = &tree.root().children()[0] else {
+            panic!("missing clipped group");
+        };
+        assert!(group.clip_path().is_some());
+        let mut display_list = SvgDisplayList::empty();
+        let mut budget = ExpansionBudget::default();
+        let mut paths = Vec::new();
+        collect(
+            group,
+            &Inherited::default(),
+            &mut paths,
+            &mut Vec::new(),
+            &mut display_list,
+            MAX_DEPTH - 1,
+            &mut 0,
+            &mut budget,
+            &mut SceneBounds::default(),
+        )
+        .unwrap();
+        assert!(paths.is_empty());
+        assert!(display_list.commands.is_empty());
+        assert!(display_list.clips.is_empty());
+        assert_eq!(budget.clip_storage.regions, 1);
+        assert_eq!(budget.active_clips.regions, 0);
     }
 
     #[test]
     fn paths_without_a_clip_path_carry_no_clip_regions() {
         let scene = parse_svg(CIRCLE_SVG.to_string(), None).expect("valid svg should parse");
+        assert!(scene.display_list.is_none());
         assert!(
             scene.paths[0].effects.is_none(),
             "no clip/mask/blur/pattern in use should leave effects unset"
@@ -5673,55 +6724,16 @@ mod tests {
         assert_eq!(pattern.paths[0].fill_argb, 0xFFFF0000);
     }
 
-    /// Pins leaf-based subroot replay, not correct objectBoundingBox rendering.
-    /// 钉住基于叶子的子根重放行为，不代表 objectBoundingBox 图案渲染正确。
+    /// Pattern contents use the resolved local transform. / 图案内容使用解析后的局部变换。
     #[test]
-    fn pattern_object_bounding_box_content_preserves_leaf_transform() {
+    fn pattern_object_bounding_box_content_uses_resolved_scale() {
         let source = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="90">
             <defs><pattern id="p" width=".5" height=".5" patternContentUnits="objectBoundingBox">
                 <path d="M.05 .1 L.2 .1 L.2 .3 Z" fill="#ff0000"/>
             </pattern></defs>
             <g transform="translate(3 7)"><rect x="10" y="15" width="80" height="60" fill="url(#p)"/></g>
         </svg>"##;
-        // Find the leaf and its direct parent without assuming wrapper depth.
-        // 不假定包裹层数，查找叶子及其直接父组。
-        fn first_path(group: &usvg::Group) -> Option<(&usvg::Path, &usvg::Group)> {
-            for node in group.children() {
-                match node {
-                    usvg::Node::Path(p) => return Some((p, group)),
-                    usvg::Node::Group(g) => {
-                        if let Some(found) = first_path(g) {
-                            return Some(found);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            None
-        }
-        let tree = usvg::Tree::from_str(source, usvg_options()).unwrap();
-        let (reference, _) = first_path(tree.root()).unwrap();
-        let usvg::Paint::Pattern(pattern) = reference.fill().unwrap().paint() else {
-            panic!("fixture pattern missing");
-        };
-        let (leaf, parent) = first_path(pattern.root()).unwrap();
-        assert_ne!(leaf.abs_transform(), parent.abs_transform());
-        let t = Transform::default().pre_concat(leaf.abs_transform());
-        let mut expected_verbs = Vec::new();
-        let mut expected_points = Vec::new();
-        append_segments(leaf, &t, &mut expected_verbs, &mut expected_points);
-        let mut parent_verbs = Vec::new();
-        let mut parent_points = Vec::new();
-        append_segments(
-            leaf,
-            &parent.abs_transform(),
-            &mut parent_verbs,
-            &mut parent_points,
-        );
-        assert_ne!(expected_points, parent_points);
-
         let scene = parse_svg(source.into(), None).unwrap();
-        assert_eq!(scene.paths.len(), 1);
         let tile = scene.paths[0]
             .effects
             .as_ref()
@@ -5729,30 +6741,21 @@ mod tests {
             .fill_pattern
             .as_ref()
             .unwrap();
-        assert_eq!(tile.paths.len(), 1);
-        let actual = &tile.paths[0];
-        assert_eq!(actual.verbs, expected_verbs);
         assert_eq!(
-            actual
-                .points
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>(),
-            expected_points
-                .iter()
-                .map(|v| v.to_bits())
-                .collect::<Vec<_>>()
+            (tile.x, tile.y, tile.width, tile.height),
+            (10.0, 15.0, 40.0, 30.0)
         );
-        assert!(actual.has_fill);
-        assert_eq!(actual.fill_argb, 0xffff0000);
-        assert!(!actual.even_odd);
-        assert!(!actual.has_stroke);
-        assert_eq!(actual.stroke_argb, 0);
-        assert_eq!(actual.stroke_width.to_bits(), 0.0f32.to_bits());
-        assert!(!actual.stroke_first);
-        assert!(actual.fill_gradient.is_none());
-        assert!(actual.stroke_gradient.is_none());
-        assert!(actual.effects.is_none());
+        assert_eq!(tile.matrix, vec![1.0, 0.0, 0.0, 1.0, 3.0, 7.0]);
+        assert_eq!(tile.paths.len(), 1);
+        assert_eq!(tile.paths[0].verbs, vec![0, 1, 1, 4]);
+        assert_eq!(tile.paths[0].points.len(), 6);
+        for (actual, expected) in tile.paths[0]
+            .points
+            .iter()
+            .zip([4.0, 6.0, 16.0, 6.0, 16.0, 18.0])
+        {
+            assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
+        }
     }
 
     // ---- feGaussianBlur ----
@@ -5765,6 +6768,109 @@ mod tests {
         </defs>
         <rect x="20" y="20" width="60" height="60" fill="#0000FF" filter="url(#b)"/>
     </svg>"##;
+
+    /// Reads a fixture's LTRB bounds for assertions. / 读取测试 SVG 的 LTRB 边界。
+    fn content_bounds(source: &str) -> Option<[f32; 4]> {
+        parse_svg(source.to_owned(), None)
+            .unwrap()
+            .content_bounds
+            .map(|bbox| [bbox.left, bbox.top, bbox.right, bbox.bottom])
+    }
+
+    /// Filled geometry follows the viewBox mapping. / 填充图形边界随 viewBox 变换。
+    #[test]
+    fn content_bounds_are_in_picture_coordinates() {
+        let source = "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100' viewBox='10 20 100 50'><rect x='20' y='25' width='30' height='15'/></svg>";
+        assert_eq!(content_bounds(source), Some([20.0, 10.0, 80.0, 40.0]));
+    }
+
+    /// The bounds include a thick stroke beyond the viewport. / 边界包含超出视口的粗描边。
+    #[test]
+    fn content_bounds_include_stroke_outside_viewbox() {
+        let source = "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100' viewBox='0 0 100 100'><rect x='5' y='5' width='90' height='90' fill='none' stroke='black' stroke-width='20'/></svg>";
+        assert_eq!(content_bounds(source), Some([-5.0, -5.0, 105.0, 105.0]));
+    }
+
+    /// The declared Gaussian filter region expands the bounds. / 高斯模糊的滤镜区域扩大内容边界。
+    #[test]
+    fn content_bounds_include_gaussian_filter_region() {
+        assert_eq!(content_bounds(BLUR_SVG), Some([-10.0, -10.0, 110.0, 110.0]));
+    }
+
+    /// A tight filter region bounds the Flutter replay. / 滤镜区域限制 Flutter 回放边界。
+    #[test]
+    fn content_bounds_clip_replayed_blur_to_filter_region() {
+        let source = BLUR_SVG
+            .replace("-50%", "0%")
+            .replace("200%", "100%")
+            .replace("stdDeviation=\"3\"", "stdDeviation=\"10\"");
+        assert_eq!(content_bounds(&source), Some([20.0, 20.0, 80.0, 80.0]));
+    }
+
+    /// An enclosing clip also bounds Flutter blur and flattened strokes. / 祖先裁剪同时限制 Flutter 模糊与展平描边。
+    #[test]
+    fn content_bounds_respect_ancestor_clip() {
+        let source = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+  <defs>
+    <clipPath id="clip"><rect x="10" y="20" width="60" height="50"/></clipPath>
+    <filter id="blur" x="-100%" y="-100%" width="300%" height="300%">
+      <feGaussianBlur stdDeviation="15"/>
+    </filter>
+  </defs>
+  <g clip-path="url(#clip)">
+    <rect width="150" height="130" transform="scale(.8 .6)"
+      stroke="black" stroke-width="12" filter="url(#blur)"/>
+  </g>
+</svg>"#;
+        assert_eq!(content_bounds(source), Some([10.0, 20.0, 70.0, 70.0]));
+    }
+
+    /// Includes the invisible-to-usvg square dash join extension. / 计入 usvg 连续描边边界遗漏的方端帽。
+    #[test]
+    fn square_dash_caps_can_extend_past_the_intrinsic_viewport() {
+        let source = "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><path d='M20 26L40 6L60 26' fill='none' stroke='red' stroke-width='10' stroke-linejoin='bevel' stroke-linecap='square' stroke-dasharray='28.28 100'/></svg>";
+        let bounds = content_bounds(source).unwrap();
+        assert!(bounds[1] < -1.0);
+        assert!(bounds[0] < 16.0);
+    }
+
+    /// Distinguishes CSS blur from a matching explicit SVG filter. / 区分 CSS 模糊与参数相同的显式 SVG 滤镜。
+    #[test]
+    fn explicit_gaussian_filter_region_survives_css_lookalike() {
+        let explicit = opacity_scene("<defs><filter id='filter0' x='-50%' y='-50%' width='200%' height='200%' color-interpolation-filters='sRGB'><feGaussianBlur result='result' stdDeviation='16'/></filter></defs><rect x='10' y='10' width='20' height='20' filter='url(#filter0)'/>");
+        let css =
+            opacity_scene("<rect x='10' y='10' width='20' height='20' style='filter:blur(16px)'/>");
+        let blur = |scene: SvgScene| {
+            scene.paths[0]
+                .effects
+                .as_ref()
+                .unwrap()
+                .blur
+                .clone()
+                .unwrap()
+        };
+        let explicit = blur(explicit);
+        let css = blur(css);
+        assert_eq!(explicit.std_dev_x, css.std_dev_x);
+        assert_eq!(explicit.region, Some(vec![0.0, 0.0, 40.0, 40.0]));
+        assert!(css.region.is_none());
+    }
+
+    /// Root viewBox does not clip geometry. / 根 viewBox 不裁剪图形边界。
+    #[test]
+    fn content_bounds_keep_geometry_outside_viewbox() {
+        let source = "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100' viewBox='0 0 100 100'><rect x='110' y='-20' width='30' height='10'/></svg>";
+        assert_eq!(content_bounds(source), Some([110.0, -20.0, 140.0, -10.0]));
+    }
+
+    /// An empty scene has no bound. / 空场景没有内容边界。
+    #[test]
+    fn content_bounds_are_absent_for_empty_scene() {
+        assert_eq!(
+            content_bounds("<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'/>"),
+            None
+        );
+    }
 
     #[test]
     fn gaussian_blur_filter_is_carried_as_sigma() {

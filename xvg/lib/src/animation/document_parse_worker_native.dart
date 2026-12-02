@@ -39,7 +39,7 @@ class DocumentParseWorker {
   String? debugNativeLibraryPath;
 
   /// Parses a fresh document without populating UI caches. / 解析新文档，不填充 UI 缓存。
-  Future<SvgDocument> parse(String source) {
+  Future<SvgDocument> parse(String source, {String? languageKey}) {
     final connection = _connection ??= _WorkerConnection(
       debugNativeLibraryPath,
       () {
@@ -53,7 +53,7 @@ class DocumentParseWorker {
       _startCount++;
       connection.start();
     }
-    return connection.parse(source);
+    return connection.parse(source, languageKey ?? animatedSvgLanguageKey());
   }
 
   /// Submitted request count. / 已提交请求数。
@@ -108,7 +108,11 @@ class _WorkerConnection {
   final ReceivePort _messages = ReceivePort();
 
   /// Requests waiting for startup or a response. / 等待启动或响应的请求。
-  final _pending = <int, ({String source, Completer<SvgDocument> result})>{};
+  final _pending =
+      <
+        int,
+        ({String source, String languageKey, Completer<SvgDocument> result})
+      >{};
 
   /// Completes only after the isolate has stopped. / 仅在 isolate 已停止后完成。
   final Completer<void> _stopped = Completer<void>();
@@ -166,11 +170,11 @@ class _WorkerConnection {
   }
 
   /// Queues a request even while Rust is initializing. / Rust 初始化期间也可排队。
-  Future<SvgDocument> parse(String source) {
+  Future<SvgDocument> parse(String source, String languageKey) {
     final id = _nextId++;
     final result = Completer<SvgDocument>();
-    _pending[id] = (source: source, result: result);
-    _commands?.send((id, source));
+    _pending[id] = (source: source, languageKey: languageKey, result: result);
+    _commands?.send((id, source, languageKey));
     return result.future;
   }
 
@@ -192,7 +196,7 @@ class _WorkerConnection {
     if (message is SendPort) {
       _commands = message;
       for (final entry in _pending.entries) {
-        message.send((entry.key, entry.value.source));
+        message.send((entry.key, entry.value.source, entry.value.languageKey));
       }
     } else if (message is (int, SvgDocument)) {
       _pending.remove(message.$1)?.result.complete(message.$2);
@@ -318,9 +322,12 @@ void _parseWorkerMain((SendPort, String?) arguments) async {
   }
   final commands = ReceivePort();
   commands.listen((dynamic message) {
-    final (id, source) = message as (int, String);
+    final (id, source, languageKey) = message as (int, String, String);
     try {
-      replies.send((id, parseAnimatedSvgDocument(source)));
+      replies.send((
+        id,
+        parseAnimatedSvgDocument(source, languageKey: languageKey),
+      ));
     } catch (error, stack) {
       // Require both the engine diagnostic and a dart:ui frame: XML text
       // containing the diagnostic must never trigger a fallback.

@@ -2752,3 +2752,92 @@ B 为升级后,U 为升级前;每台设备 3 轮 × 2。原始文件与汇总脚
 - build avg 5.05ms(4.80–5.11),raster avg 10.20ms(10.14–10.22)。
 - 超过 16.6ms 的帧有 1–2 帧;parse 平均 0.19ms(n=1000);`cached_pictures`=1000。
 - **作废说明**:本日更早一次手机静态试跑(raster 3.9ms)不作数。当时 Android 预编译库没有随 wire 格式更新重编,静态路径解码失败,实际什么都没画(`cached_pictures`=0,parse n=0)。`e2781dd7` 重编 Android `.so` 后,本节是这台手机上第一组有效的静态数据。那次试跑从未写进本文。
+
+## 2026-11-26:大源 async 解析阈值校准
+
+背景与"为什么只对大源走 async"见 `doc/ffi-performance-audit.md`「补充调研九」。落地方式:原生端冷缓存未命中且 `source.length` ≥ 阈值时,`StaticXvg` 改走 `getOrRenderAsync`,其中用非 sync 的 `parseSvgAsync`(FRB worker)解析;小源维持同步 + `ColdMountFrameBudget`;Web 保持同步(wasm 构建无共享内存,FRB async worker 不可用)。
+
+**方法**:`LIB=async_threshold`(`benchmark/bench_app/lib/async_threshold_bench.dart`)。用 `mdi_icons_1000.dart` 的真实图标平铺拼出 4–256KB 各档合法 SVG,每档每轮 9 个不同样本,同一源 sync/async 成对冷挂载、先后交替;SM-A566B(120Hz)profile,4 轮冷启动,共 360 对。sync UI = 解析 + 录制;async UI = 派发 + SSE 解码 + 录制。原始数据与复现命令:`benchmark/async_threshold_results.md`。
+
+| KB | sync UI p50 | async UI p50 | sync / async 到光栅 p50 | async 多出占位帧 |
+|---:|---:|---:|---:|---:|
+| 4 | 0.64ms | 0.32ms | 10.2 / 17.7ms | 1 |
+| 8 | 1.15ms | 0.47ms | 10.9 / 17.9ms | 1 |
+| **16** | **5.35ms** | **1.51ms** | 16.3 / 19.5ms | 1 |
+| 32 | 9.37ms | 2.64ms | 20.2 / 28.1ms | 2 |
+| 64 | 13.43ms | 4.10ms | 25.2 / 29.9ms | 2 |
+| 128 | 19.68ms | 5.04ms | 32.8 / 36.9ms | 3 |
+| 256 | 34.17ms | 10.32ms | 54.7 / 62.7ms | 4 |
+
+**判定**:取 sync 解析 + 录制 p50 首次超过 4ms(120Hz 半帧,给更慢的设备留余量)的档位 → **16KB(16384 个 UTF-16 码元)**,常量 `staticSvgAsyncParseThreshold`(`lib/src/rust_static_svg.dart`)。该档 async 的 UI 占用降 72%,代价是端到端多约 3ms、多 1 帧占位。
+
+**局限**:8→16KB 的 sync 成本是非线性跳升(1.15→5.35ms,16KB 四轮 p50 为 3.2–5.9ms),阈值处于临界;语料以实心 MDI 路径为主,未覆盖渐变/滤镜/遮罩/位图,同长度的插画成本可能不同;只测了一台手机。换设备或语料后若要调整,重跑 `LIB=async_threshold`。
+
+## 2026-11-26:静态裁剪改为分组命令(Impeller 光栅)
+
+根因、消融与修复过程见 `doc/bugfix-history.md` 同日条目,完整数据见 `benchmark/raster_233kb_results.md`(`LIB` 入口为 `benchmark/bench_app/lib/raster_233kb_bench.dart`,脚本 `tool/run_raster_233kb.ps1`,样本运行时传入、不入库)。SM-A566B,Impeller Vulkan,插画顶部可见、spinner 持续出帧,3 次冷启动中位数:
+
+| 版本 | raster p50 / p95 | totalSpan p50 | 帧完成速率 | 每帧 clipPath |
+|---|---:|---:|---:|---:|
+| 改前(逐路径裁剪) | 34.70 / 35.60ms | 67.33ms | 28.5 | 290 |
+| 层内裁剪方案(弃用) | 8.97 / 9.31ms | 14.82ms | 109.6 | 6 |
+| **最终(分组裁剪,层外)** | **4.91 / 5.43ms** | **6.39ms** | **120.2** | **2** |
+
+1000 图标滚动(`LIB=xvg`,3 次中位数)build / raster / parse 平均:改前 1.720 / 4.387 / 0.111ms,改后 1.693 / 4.312 / 0.115ms,超 16.6ms 帧均为 0。
+
+**方法学提醒**:Impeller 没有光栅缓存,静态 SVG 只要在屏上、且同屏有任何东西在动,就每帧按向量重放;评估复杂静态图时要在"有持续动画的页面"上测,静止页面测不出这类成本。
+
+## 2026-11-26 分块位图缓存
+
+完整数据见 `benchmark/raster_cache_results.md`(入口 `benchmark/bench_app/lib/raster_cache_bench.dart`,脚本 `tool/run_raster_cache.ps1`;公开样本 `benchmark/bench_app/assets/raster_cache_aurora.svg`,233KB 样本运行时传入、不入库)。早期强制对照中只把可见区域按 512 物理像素分块栅格化,全局共用 32 MiB LRU 预算,首帧先画向量、之后每帧最多补一块。SM-A566B,Impeller Vulkan,3 次冷启动中位数:
+
+| 样本 / 模式 | 稳态 raster p50 / p95 | 常驻纹理 | 帧完成速率 |
+|---|---:|---:|---:|
+| 233KB · 向量 | 4.86 / 5.39ms | 0 | 120.2 |
+| 233KB · 缓存 1.0 | 2.26 / 2.84ms | 10.6 MiB | 120.2 |
+| 233KB · 缓存 0.5 | 2.21 / 2.78ms | 2.6 MiB | 120.1 |
+| 合成滤镜 · 向量 | 24.64 / 25.06ms | 0 | 40.2 |
+| 合成滤镜 · 缓存 1.0 | 2.31 / 2.88ms | 10.6 MiB | 120.2 |
+| 合成滤镜 · 缓存 0.5 | 2.31 / 2.82ms | 2.6 MiB | 120.2 |
+
+滚动(顶部滑到底,每帧物理偏移带小数):233KB 超 16.6ms 帧 29 → 0(缓存 1.0,峰值 12.7 MiB);合成滤镜去掉裁剪后,向量 77 帧、14.97 帧/秒,缓存 `auto` 11 / 9 帧、116–118 帧/秒,`pixelSnap: never` 全程回落向量(71 帧)。1000 图标关闭缓存的早期对照无回归(build / raster 1.679 / 4.350ms,基线 1.693 / 4.312ms)。
+
+**降内存不用压缩格式**:GPU 只能采样解码后的纹理,把缓存存成 webp/avif/jpeg 不降低在屏显存,只增加编解码耗时;此对照中缩小栅格分辨率会降低显存，0.5 比例的纹理字节数是原分辨率的四分之一。分块、全局预算和内存压力清理也限制纹理占用。
+
+当时的屏幕坐标版本改为库内自动判断。边界须已知且完全在插画框内（物理边缘容差 0.001 px），可见内容须非空且无 `ColorFilter`。原生主路径列表至少有 15,000 个坐标点（含曲线控制点）或 100 条路径。512 px 原分辨率分块的估算纹理含 64 px 预取与采样边，单图上限 12 MiB，共享预算 32 MiB。网格稳定且连续重放 32 帧后才开始生成。条件失效时释放分块。[第二轮阈值依据](../benchmark/raster_cache_auto_threshold_r2.md#异常修复与重拟合) · [自动模式真机复测](../benchmark/raster_cache_auto_mode.md)
+
+最终实现采用图片坐标位图，按复杂度自动准入，在首个可用合成帧提交
+`Picture.toImageSync`。平移和动画由 Flutter 变换，缩放停稳后按当前物理分辨率与
+亚像素相位重生成。大图只生成和可见内容相交的分块，缺块由旧整图预览或向量补齐。
+[原型与最终实现真机对照](../benchmark/raster_cache_image_space.md#最终实现)
+
+## 2026-11-26:磁盘位图快照冷启动测量(建议暂缓)
+
+设想:首次渲染后把结果存成压缩位图,下次冷启动直接解码显示,跳过解析和录制。完整数据见 `benchmark/snapshot_decode_results.md`(入口 `benchmark/bench_app/lib/snapshot_decode_bench.dart`,脚本 `tool/run_snapshot_decode.py`)。SM-A566B,5 次冷启动中位数,请求到首帧 raster 完成:
+
+| 样本 | 向量 | PNG | WebP q90 | JPEG q90 | AVIF q90 |
+|---|---:|---:|---:|---:|---:|
+| 233KB · 视口 | 41.74 | 25.19 | 34.96 | 33.23 | 154.12 |
+| 233KB · 整图 | 41.90 | 39.94 | 107.67 | 63.66 | 解码失败 |
+| 合成滤镜 · 视口 | 133.72 | 46.55 | 39.71 | 34.95 | 153.64 |
+| 48px 图标 | 9.23 | 8.13 | 7.43 | 10.94 | 106.69 |
+
+建议:真实 233KB 插画只省约 16ms(首帧 raster 16.5ms 换成同量级的 PNG 解码),极重的合成样本省约 87ms;代价是视口快照常驻 9.42 MiB、首次在手机上回读并编码 PNG 253–949ms、按尺寸×DPR×主题×库版本分别落盘与失效。建议暂不做,等出现"重插画冷启动卡"的真实需求再评估;若做,优先 PNG(无需新依赖),为磁盘位图快照提供持久化选项,目录由调用方传入。
+
+## 2026-11-27 静态 SVG 路径合并定稿
+
+路径合并及自检已于 2026-12-02 删除。以下两节保留当时的实验和实测，当前静态分流见 [CPU 预渲染 ADR](adr/0001-cpu-prerender-complex-static.md)。
+
+静态 SVG 有至少 100 条路径或 15,000 个主几何点时才进入合并，低于门槛的图标跳过合并计算。Rust 用全部贝塞尔控制点构建保守凸包，只合并同一组内绘制顺序连续、回放画笔相同且留有间隙的路径。定稿沿用 v4 A 档，合并不限跨度，每条合并路径最多包含 1,024 条原始路径。微型轴对齐填充矩形和独立直线保留各自的绘制快路径。Dart 冷录制一次完成，Picture 进入既有图片坐标位图缓存。
+
+714 张语料的路径总数由 642,348 降至 597,212（−7.0%），逐图与 v4 A 档一致。SM-A566B 上六张样本抗锯齿边缘的最大 RGBA 通道差为 1，1000 图标滚动四轮交替复测，漏帧均值 3.00 → 3.25、UI 与光栅 p95 增幅 0.13 / 0.25 ms，均在档内波动内；光栅 p99 均值 6.62 → 11.15 ms，定稿每轮有一帧超过 16.67 ms，成因未定位（图标不进合并，Rust 输出逐字节一致，两份 APK 仅 so 不同）。录制、首次快照和逐像素细节见 [定稿实测](../benchmark/drawcall_merge_final.md)。实验过程见 [初测](../benchmark/drawcall_merge.md)、[隔离对照](../benchmark/drawcall_merge_isolated.md)、[v2](../benchmark/drawcall_merge_v2.md)、[v3](../benchmark/drawcall_merge_v3.md) 和 [v4](../benchmark/drawcall_merge_v4.md)。
+
+## 2026-11-28 按渲染器自检启用路径合并
+
+Windows Impeller GLES+SDF 和 Skia CPU 的解析式抗锯齿对独立路径与复合路径采用不同的光栅路线。用 Chrome 的内联 SVG 和 `<img>` 双参照对齐视口与预乘 RGBA 后，合并增加了部分样本的像素误差。限制细矩形、曲线、填描混合和细描边后，714 张图仅少 4,008 条路径（0.6%）。4× MSAA 的 Impeller Vulkan 保留了 A 档的减量和相近的边缘覆盖。[跨渲染器排查与浏览器裁判](../benchmark/windows_merge_diff.md)
+
+Web 和 Skia 保持独立绘制。其余后端在第一张达到 100 条路径或 15,000 个主几何点的 Picture 录完后，等提交帧结束，再在空闲优先级执行一次离屏自检。两张图在设备 DPR 下分别绘制各路径和同画笔复合路径。预乘 RGBA 的最大通道差至多为 1 时，后续冷解析才启用 A 档合并，并保留完全在固有视口外的描边。缓存继续使用源串和 `currentColor`，已有 Picture 和在途解析保持原结果。探针记录实际绘制与读回时间，待判定和失败时走无合并 Rust 分派。[逐项结果](../benchmark/merge_backend_probe.md)
+
+Windows GLES+SDF 三轮均关闭，探针差 97 级、耗时 254–260 ms，五图与 C1 逐像素一致。SM-A566B Vulkan 两轮均开启，探针差 0、耗时 41–51 ms，五图与 C1 的最大通道差为 1。web-481 的冷录制从 56.18 降至 36.29 ms，首次原生快照从 62.29 降至 39.04 ms。同机强制 OpenGLES 两次均通过，探针差 0、耗时 31–33 ms，五图相对强制关闭的最大通道差为 1。1,000 图标的 SSE 输出与 C1 逐字节一致，冷滚动第三轮掉帧偏高，三轮数据不足以确认无退化。[性能、逐像素和冷滚动数据](../benchmark/merge_backend_probe.md)
+
+**调度收尾（同日）。** Windows Impeller 默认启用 SDF（引擎 `flutter_windows_engine.cc` 自动追加 `--impeller-use-sdfs=true`），探针恒判否，改为直接跳过、不合并，省掉 32–117 ms 的 raster 快照。其余后端改为单次快照、单次读回，并等界面连续静止 200 ms 再执行，持续动画 3 s 后兜底一次。SM-A566B Vulkan 与强制 OpenGLES 各三轮，探针均落在静止段，动画段无新增缺口；常驻动画兜底只新增 1 个 raster 完成缺口。此前"探针后 raster 变重"经 Perfetto 对齐，峰值来自 `waitForBufferRelease` 交换链等待，关闭探针同条件下同样复现。分三批快照的尝试因每批读回 7–21 ms、缺口反增而撤销。详见 [探针报告](../benchmark/merge_backend_probe.md)。

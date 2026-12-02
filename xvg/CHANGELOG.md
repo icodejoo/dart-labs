@@ -1,3 +1,19 @@
+## 0.4.0
+
+- Prerender complex static SVG widgets (at least 100 paths or 15,000 points) on a native Rust worker with resvg, keeping the UI thread free while they load. Android presents them through external textures; other native platforms upload frame-paced 256 KiB strips. SVGs that embed raster images, or whose temporary layers would exceed the native budget, stay on the GPU path. Web is unchanged. Remove GPU path merging and its runtime pixel probe.
+- Android: the package now registers a Java plugin class (`XvgPlugin`) for the external textures; no Kotlin Gradle plugin is required.
+- Add `XvgCpuRaster.pinAndroidRasterThread` (default `true`): while a prerendered SVG loads and presents on Android, Flutter's raster thread is temporarily limited to faster cores.
+- Native library size: drop the Flutter Rust Bridge panic-backtrace hook and console logger, which never run with the release `panic=immediate-abort` build, and disable unused bridge features. Android arm64 `libxvg.so` is 698 KB (0.3.1: 510 KB), including resvg.
+- Static SVGs without width, height, or a viewBox use a 300 × 150 intrinsic viewport.
+- Match browser rendering on the Dart animation path for SVG lengths, nested viewports, symbol instances, single-line text spans, clip and mask units, paint inheritance and order, and embedded image aspect ratio. SVGs without dimensions or a viewBox now default to 300 × 150.
+- Support SMIL numeric and transform addition and accumulation, repeat duration, single-begin interval constraints, and point and dash list animation. Reject invalid SMIL timing lists and calibrate dashes with pathLength.
+
+- Match browser SVG image rendering for transformed strokes, line caps and joins, dash patterns, affine linear gradients, visibility, blend modes and isolation, Gaussian blur filter regions, and bounding-box pattern tiles.
+- Clip static and animated SVGs to the fitted SVG viewport intersected with the widget bounds. Root `overflow` is ignored, matching SVG loaded via browser `<img>` and the default `flutter_svg` hard-edge clip.
+- Automatically cache eligible GPU-rendered SVGs as bitmaps fixed in image coordinates and transformed by Flutter. Once zoom settles, regenerate at the new resolution. Visible textures support unknown content bounds and `ColorFilter` and share a 32 MiB budget.
+- Rust emits scoped clip commands for static SVGs, sharing inherited clip geometry across paths and images.
+- Large static SVGs now parse on a background Rust worker on native platforms when their picture is uncached, reducing UI-thread work during the first render.
+
 ## 0.3.1
 
 - Docs: pubspec `homepage` and `repository` now point to the package directory on the `main` branch.

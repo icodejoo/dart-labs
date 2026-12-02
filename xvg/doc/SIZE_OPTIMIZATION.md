@@ -10,7 +10,7 @@
 
 全部改动统一走 `rust-toolchain = nightly-2026-06-24` + `-Z build-std=std,panic_abort`（全平台，不止 Android），在此基础上叠加：
 
-| # | 改动 | 动机 | 实测收益（Android，4 ABI） | 落地日期 |
+| # | 改动 | 动机 | 实测收益（Android） | 落地日期 |
 |---|---|---|---|---|
 | 1 | `usvg` 依赖 `default-features = false`（关闭 `text`/`system-fonts`/`memmap-fonts`） | 图标渲染场景用不上字体排版/系统字体加载，代价是静态路径 `<text>` 不再渲染（动画路径 `TextPainter` 不受影响） | Windows DLL 实测 1.052MiB→0.468MiB（−55.5%），是全项目单项收益最大的一次 | 2026-08-25 首次，2026-08-26 因改名事故重新应用 |
 | 2 | `[profile.release]`：`opt-level="z"`、`lto=true`、`codegen-units=1`、`strip=true`、`panic="abort"` | 常规 Rust release 体积优化标准做法；`panic=abort` 经核实 flutter_rust_bridge 2.12.0 的 `#[frb(sync)]` 路径本就不做 unwind 捕获，对本项目无安全网损失 | 未单独测量（与其余优化叠加在一起的基线） | 2026-08-25 |
@@ -19,25 +19,29 @@
 | 5 | `-Z build-std-features=`（空值，清空 std 默认 feature 集，去掉 `backtrace`/`panic-unwind`） | build-std 默认会拉入 `backtrace`/`panic-unwind` feature，连带 gimli/addr2line/miniz_oxide 等符号化代码；项目从不 unwind（只链 `panic_abort`）也从不格式化 backtrace（`immediate-abort` 直接终止），这些代码是纯浪费 | arm64-v8a 641,280→502,248（−21.7%）、armeabi-v7a 443,560→345,000（−22.2%）、x86_64 727,952→561,128（−22.9%）、x86 761,224→584,336（−23.2%）——**目前收益最大的单项改动** | 2026-08-26 |
 | 6 | `-C link-arg=-Wl,--icf=all`（lld 相同代码折叠，只写在 `build_prebuilt.dart` 的 Android 分支） | 折叠泛型单态化产生的字节相同函数体；采纳前已穷举审查本仓库 Rust 源码（无函数指针地址比较/fn 指针当 key/vtable 比较），FRB 走按名 `dlsym` + 索引分发，不依赖地址唯一性 | arm64-v8a 508,808→502,248（−1.29%）、armeabi-v7a 347,464→345,000（−0.71%）、x86_64 567,720→561,128（−1.16%）、x86 591,568→584,336（−1.22%）。**注意 baseline 是当场摘掉 flag 重建的对照组**，不是 #5 行记录的数字（两者对不上，详见 `doc/size-optimization-history.md` 该小节的"数据口径提醒"） | 2026-08-26 |
 | 7 | `-Z build-std-features=optimize_for_size`（在已落地的空值基础上叠加） | 让 build-std 重编的 core/alloc/std 走体积优先而非速度优先的内部实现（排序/整数格式化/float 转换等） | arm64-v8a 502,248→491,384（−2.16%）、armeabi-v7a 345,000→338,856（−1.78%）、x86_64 561,128→548,792（−2.20%）、x86 584,336→572,968（−1.95%） | 2026-08-26 |
+| 8 | 显式向量解析复用静态 SVG 准备入口 | 共用解析、样式表栈保护和场景转换，消除重复的泛型线程实例 | arm64-v8a 804,648 → 802,616 B（−2,032 B） | 2026-12-02 |
+| 9 | Android 绑核目录扫描改用直接循环 | 保留相同的目录、文件和筛选条件，减少遍历适配器的代码 | arm64-v8a 802,616 → 801,752 B（−864 B） | 2026-12-02 |
+| 10 | Android Surface 注册表改用按 ID 排序的 `Vec` | 小型注册表共用二分查找，减少专用哈希表实例 | arm64-v8a 801,752 → 801,208 B（−544 B） | 2026-12-02 |
+| 11 | CPU 预渲染改用可见帧同步轮询原子状态 | 移除作业的 Rust 异步分发和 oneshot，排队与租约继续由工作线程管理 | arm64-v8a 801,208 → 789,928 B（−11,280 B） | 2026-12-02 |
+| 12 | 清空 FRB `init_app()` 的附加工具初始化 | 发布版 panic 立即中止，无需安装附加回溯钩子与平台日志器 | arm64-v8a 789,928 → 737,704 B（−52,224 B） | 2026-12-02 |
+| 13 | 缩减 FRB 默认 feature，原生 Tokio runtime 改为按需启动 | 保留普通调用线程池、句柄读写锁和 Web 启动钩子，移除当前 Rust API 用不到的 Tokio 调度器和 Dart 回调实现 | arm64-v8a 737,704 → 697,816 B（−39,888 B） | 2026-12-02 |
 
 **方法学局限（对 #4、#5、#6、#7 都适用）**：仅在本机用 Android NDK 交叉编译验证了 Android 四个 target；iOS/macOS/Linux/Windows 其余 9 个 slice 理论上同一套 flag 生效，但未逐一实测验证，会在下次跑 `xvg-prebuilt.yml` 或本地重建这些平台时自动带上新 flag。`cargo test`（`rust/`）24 项全过，未跑 `flutter test`（本次未重新构建宿主 `.dll`）。
 
-### 当前基线（截至 #7 落地，2026-08-26）
+### 当前基线（FRB 初始化与 feature 裁剪，2026-12-02）
 
-以下是**当前工作区里 `prebuilt/android/jniLibs/*/libxvg.so` 的实际字节数**（已核对与 `prebuilt/MANIFEST.json` 一致），是叠加上表 1-7 项全部优化后的已知最小值，后续新优化项应以这组数字作为改动前 baseline：
+以下是当前源码使用发布 flags 在本地构建的 `libxvg.so` 大小。仓库中的预编译产物仍按 `prebuilt/MANIFEST.json` 核对。
 
-| ABI | 字节数 |
-|---|---|
-| arm64-v8a | 491,328 |
-| armeabi-v7a | 338,584 |
-| x86_64 | 548,480 |
-| x86 | 572,528 |
+| ABI | 原始体积（B） | `gzip -9 -n`（B） |
+|---|---:|---:|
+| arm64-v8a | 697,816 | 393,805 |
+| armeabi-v7a | 561,608 | 354,045 |
+| x86_64 | 844,896 | 409,142 |
+| x86 | 889,248 | 437,528 |
 
-2026-08-26 评估 `--retain-symbols-file` 时用 `ls -l` 核对过上一版数字（491,384 / 338,856 / 548,792 / 572,968），该项最终未落地、产物未变。
+本轮 arm64 起点为 789,928 B，压缩后 442,375 B，最终分别减少 92,112 B 和 48,570 B。两步构建和 feature 取舍见 [体积优化历史](size-optimization-history.md#frb-默认初始化与-feature-裁剪2026-12-02)。
 
-上表已更新为 **Rust 侧性能优化落地后**的字节数（2026-08-26，见 `doc/performance-benchmarks.md` 的"Rust 侧专项优化"一节）。该轮改的是 `rust/src/api/svg.rs` 的解析代码，不是瘦身项，但顺带让四个 ABI 各小了 72~440 字节（去掉了 `format!` 的 `UpperHex` 格式化路径与 tiny-skia `PathSegmentsIter` 的单态化代码）；Windows x64 反而 +512 字节。净效果视为**体积中性**，作为新 baseline 记录在此。
-
-⚠️ **这组数字截至写入时是最新的，但可能已被后续正在验证的候选项（见下方"二、候选项"）覆盖**——引用前先看本节上方"已落地"表格是否已经追加了 #8 及之后的行，那里的"实测收益"列会给出更新的对照组。
+2026-08-26 的历史预编译基线，按表中顺序为 491,328 / 338,584 / 548,480 / 572,528 B，已包含当时的 Rust 解析性能优化。评估 `--retain-symbols-file` 时使用的更早一组为 491,384 / 338,856 / 548,792 / 572,968 B。
 
 ## 二、候选项（调研过、有正面预期，尚未验证/落地）
 

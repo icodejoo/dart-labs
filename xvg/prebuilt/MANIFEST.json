@@ -1,127 +1,127 @@
 {
   "schema": 1,
-  "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
+  "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
   "toolchain": "nightly-2026-06-24",
   "artifacts": {
     "../ios/xvg.xcframework/Info.plist": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
-      "sha256": "24efc183917359363cb0c721f255238c0102fd981e9946b193c40cf8cd3a70cf",
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
+      "sha256": "bc42cf9bf57bb7d8b4b09e3a9805a0c5f99530e77ce9016915b790ad7d69d93b",
       "bytes": 1160,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.680537Z"
+      "builtAt": "2026-12-02T08:28:46.548150Z"
     },
     "../ios/xvg.xcframework/ios-arm64/xvg.framework/Info.plist": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
       "sha256": "299424c83309cd0ddd6bf08b8cba4c53c55ccbb01844e69659a02b5a3db5005f",
       "bytes": 778,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.684029Z"
+      "builtAt": "2026-12-02T08:28:46.550330Z"
     },
     "../ios/xvg.xcframework/ios-arm64/xvg.framework/xvg": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
-      "sha256": "873e7513bea82748b8730972176c783a5bbd0b9f43fafd5dd244515ad1b47db1",
-      "bytes": 419364,
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
+      "sha256": "e9cd7309417e69b013a2c000a2bfc4b0c5406c729fc63741e8b161e7167e0b5e",
+      "bytes": 585396,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.693377Z"
+      "builtAt": "2026-12-02T08:28:46.557435Z"
     },
     "../ios/xvg.xcframework/ios-arm64_x86_64-simulator/xvg.framework/Info.plist": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
       "sha256": "540681f357df014df00010d562599b0b396275cfd49941765c0f5e63036ac06a",
       "bytes": 785,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.693593Z"
+      "builtAt": "2026-12-02T08:28:46.557553Z"
     },
     "../ios/xvg.xcframework/ios-arm64_x86_64-simulator/xvg.framework/xvg": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
-      "sha256": "60322e851586673a19be550aca6bcee34c92d78bc31b067dcadd85c5a29cfd47",
-      "bytes": 881376,
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
+      "sha256": "a51f7c0bf7ceb16f158554205c0b0b931cabcb18201ee0fc04f4008354e49002",
+      "bytes": 1294320,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.703306Z"
+      "builtAt": "2026-12-02T08:28:46.572873Z"
     },
     "../macos/xvg.framework/Versions/A/Resources/Info.plist": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
       "sha256": "f8a534784f5349cad7c776fc8beefb686229feb73d402a481df7dfe1fc49432e",
       "bytes": 783,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.703512Z"
+      "builtAt": "2026-12-02T08:28:46.573002Z"
     },
     "../macos/xvg.framework/Versions/A/xvg": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
-      "sha256": "aa18ee7cbb2b45e9f8c17ce2e7bc46c6cbedd8606c297dff681a71961048746d",
-      "bytes": 881440,
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
+      "sha256": "de0f764c17400f78403911f7077f95d1e4ee1bc92d01fa83f39ac5f8edf4d2ff",
+      "bytes": 1310912,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.713351Z"
+      "builtAt": "2026-12-02T08:28:46.587186Z"
     },
     "android/jniLibs/arm64-v8a/libxvg.so": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
-      "sha256": "cee207a8b9cbfffca885c2e250194dcc1d77a14db2542d0770c6e1c5f447c220",
-      "bytes": 510224,
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
+      "sha256": "28cdf7c1d85f4dfc32b07ccd4f02182abc3cc8b2cf34a663adbfd5e54e431df7",
+      "bytes": 697656,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.719109Z"
+      "builtAt": "2026-12-02T08:28:46.594900Z"
     },
     "android/jniLibs/armeabi-v7a/libxvg.so": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
-      "sha256": "27def0c17b05914cfdffdf1d1614fbd0793b4fed9140adae2a1aa61b67ba71b9",
-      "bytes": 340508,
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
+      "sha256": "9d12ceabbb8556f2ccd6536c55e38e78ac6e3b4bf05c14fcb1616cb094abd827",
+      "bytes": 561736,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.722948Z"
+      "builtAt": "2026-12-02T08:28:46.601599Z"
     },
     "android/jniLibs/x86/libxvg.so": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
-      "sha256": "dd27a2f303535085a4e3b05245d94b02136607328f6e5f13adda1779fa98951d",
-      "bytes": 585152,
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
+      "sha256": "f7c4d2adeca18f7cee1c486507cb81caabdf3655ad70f431a51f1516188bf833",
+      "bytes": 889232,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.729376Z"
+      "builtAt": "2026-12-02T08:28:46.611330Z"
     },
     "android/jniLibs/x86_64/libxvg.so": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
-      "sha256": "f57b64afe18ebe1a6620254826f35099649ccb942b205a149242c17e2d8952eb",
-      "bytes": 571016,
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
+      "sha256": "bd3adc55c6eaa16b4faeee5e8422b0260441cf59ac208890c4d2c21475987ec2",
+      "bytes": 845088,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.735687Z"
+      "builtAt": "2026-12-02T08:28:46.620596Z"
     },
     "linux/arm64/libxvg.so": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
-      "sha256": "11f3dbd70b8fc53d8de115c4cc69f70d33124d099a441549cb60cc662f945411",
-      "bytes": 526840,
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
+      "sha256": "91a8e5fa0501fed5ca0bade52b91053e5f28dc7deb5f07df67e70811a8ca5bfd",
+      "bytes": 723600,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.741492Z"
+      "builtAt": "2026-12-02T08:28:46.628471Z"
     },
     "linux/x64/libxvg.so": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
-      "sha256": "76e007c00ea37b3b3815387295be86d8b80b34c37c0cd2675bae1d2652fc743a",
-      "bytes": 544440,
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
+      "sha256": "8fef83a9fd3b3359b816bc4fd289f12424200ba36ea7fea2608df04d8bfea76a",
+      "bytes": 862344,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.747470Z"
+      "builtAt": "2026-12-02T08:28:46.637819Z"
     },
     "windows/arm64/xvg.dll": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
-      "sha256": "b957f1419e116b882428bb1800a14d56b56fba25d3072de0f9d6a034db941920",
-      "bytes": 415232,
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
+      "sha256": "a20c5687dc0a97bf7e4e43d72a61ed00be9bf962284c1cdd2bbb178fa9929beb",
+      "bytes": 638464,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.752060Z"
+      "builtAt": "2026-12-02T08:28:46.644762Z"
     },
     "windows/x64/xvg.dll": {
-      "sourceHash": "eab10a58065b2e41b7ff2a0f4883b938e20959718a8d2f252987bae17b1136b3",
-      "sha256": "0cac653ef27f905be803e2e6ee9a9411e5405cacda8099e3875f05db33c4823f",
-      "bytes": 448512,
+      "sourceHash": "44c8bc961165d3153f29ebe61d4b0fd2e00cd74fa359e6a81635e43d683bb8d0",
+      "sha256": "2e44ece56cba4887772b625f520f8b7797dd4d68a10c0ceaba76eb80d2192603",
+      "bytes": 746496,
       "builtOnHost": "linux",
       "toolchain": "nightly-2026-06-24",
-      "builtAt": "2026-11-13T02:42:21.757023Z"
+      "builtAt": "2026-12-02T08:28:46.652861Z"
     }
   }
 }

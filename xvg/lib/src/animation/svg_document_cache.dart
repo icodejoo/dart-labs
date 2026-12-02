@@ -186,16 +186,20 @@ class XvgDocumentCache {
   /// Shared instance. / 共享单例。
   static final XvgDocumentCache instance = XvgDocumentCache._();
 
-  final LinkedHashMap<String, SvgDocument> _entries =
-      LinkedHashMap<String, SvgDocument>();
+  /// Overrides the locale snapshot for deterministic tests. / 测试中覆盖语言偏好快照。
+  @visibleForTesting
+  String Function() debugLanguageKey = animatedSvgLanguageKey;
+
+  final LinkedHashMap<(String, String), SvgDocument> _entries =
+      LinkedHashMap<(String, String), SvgDocument>();
 
   /// Shared futures for large, image-free sources. / 无图片大源共用的在途 Future。
   final _inFlight =
-      <String, Future<({SvgDocument document, bool hasImages})>>{};
+      <(String, String), Future<({SvgDocument document, bool hasImages})>>{};
 
   /// Bounded root-only memoization, independent of document eviction.
   /// 有上限的仅主线程记忆，独立于文档缓存淘汰。
-  final _rootOnlySources = <String>{};
+  final _rootOnlySources = <(String, String)>{};
 
   /// Prevents cleared caches being refilled by old work. / 防止旧请求重新填充已清空的缓存。
   int _cacheGeneration = 0;
@@ -287,7 +291,11 @@ class XvgDocumentCache {
   /// final (document: doc, hasImages: _) =
   ///     XvgDocumentCache.instance.getOrParse(svgSource);
   /// ```
-  ({SvgDocument document, bool hasImages}) getOrParse(String source) {
+  ({SvgDocument document, bool hasImages}) getOrParse(String source) =>
+      _getOrParse((source, debugLanguageKey()));
+
+  /// Parses with the language snapshot captured when the request started. / 使用请求开始时取得的语言快照解析。
+  ({SvgDocument document, bool hasImages}) _getOrParse((String, String) key) {
     // A plain lookup, with no recency bookkeeping: this used to `remove` the
     // entry and reinsert it to move it to the most-recently-used end, which
     // now buys nothing at all — [_evictOne] picks its victim at random and
@@ -299,9 +307,13 @@ class XvgDocumentCache {
     // 最近使用端，而现在这么做毫无收益——[_evictOne] 随机挑牺牲者，从不参考插入
     // 顺序。去掉它，就从命中路径上省掉一次哈希表删除加一次插入，而在滚动网格里
     // 命中路径正是本类最热的路径。
-    final hit = _entries[source];
+    final hit = _entries[key];
     if (hit != null) return (document: hit, hasImages: false);
-    return _remember(source, parseAnimatedSvgDocument(source));
+    final (source, languageKey) = key;
+    return _remember(
+      key,
+      parseAnimatedSvgDocument(source, languageKey: languageKey),
+    );
   }
 
   /// Returns [source]'s document and whether images still need decoding.
@@ -326,29 +338,33 @@ class XvgDocumentCache {
   Future<({SvgDocument document, bool hasImages})> getOrParseAsync(
     String source,
   ) {
-    final pending = _inFlight[source];
+    final key = (source, debugLanguageKey());
+    final pending = _inFlight[key];
     if (pending != null) return pending;
     try {
-      if (_entries.containsKey(source) ||
-          _rootOnlySources.contains(source) ||
+      final hit = _entries[key];
+      if (hit != null) {
+        return SynchronousFuture((document: hit, hasImages: false));
+      }
+      if (_rootOnlySources.contains(key) ||
           (_workerUnavailableUntil != null &&
               debugWorkerClock().isBefore(_workerUnavailableUntil!))) {
-        return SynchronousFuture(getOrParse(source));
+        return SynchronousFuture(_getOrParse(key));
       }
       final scan = scanSourceForWorker(source);
       if (scan.hasImageElement ||
           scan.tagCount < documentParseWorkerNodeThreshold) {
-        return SynchronousFuture(getOrParse(source));
+        return SynchronousFuture(_getOrParse(key));
       }
     } catch (error, stack) {
       return Future.error(error, stack);
     }
     final generation = _cacheGeneration;
     late final Future<({SvgDocument document, bool hasImages})> result;
-    result = _parseInWorker(source, generation).whenComplete(() {
-      if (identical(_inFlight[source], result)) _inFlight.remove(source);
+    result = _parseInWorker(key, generation).whenComplete(() {
+      if (identical(_inFlight[key], result)) _inFlight.remove(key);
     });
-    _inFlight[source] = result;
+    _inFlight[key] = result;
     return result;
   }
 
@@ -376,12 +392,12 @@ class XvgDocumentCache {
   /// Caches a fresh document using the same image exclusion on both paths.
   /// 两条路径用相同的图片排除规则缓存新文档。
   ({SvgDocument document, bool hasImages}) _remember(
-    String source,
+    (String, String) key,
     SvgDocument document,
   ) {
     final hasImages = documentHasImages(document);
     if (!hasImages) {
-      _entries[source] = document;
+      _entries[key] = document;
       while (_entries.isNotEmpty && _entries.length > maximumSize) {
         _evictOne();
       }
@@ -392,18 +408,22 @@ class XvgDocumentCache {
   /// Retries UI restrictions and unavailable infrastructure on the root isolate.
   /// UI 限制或基础设施不可用时在主 isolate 重试，解析错误保持原样。
   Future<({SvgDocument document, bool hasImages})> _parseInWorker(
-    String source,
+    (String, String) key,
     int generation,
   ) async {
+    final (source, languageKey) = key;
     try {
-      final document = await DocumentParseWorker.instance.parse(source);
+      final document = await DocumentParseWorker.instance.parse(
+        source,
+        languageKey: languageKey,
+      );
       if (generation != _cacheGeneration) {
         return (document: document, hasImages: documentHasImages(document));
       }
-      final hit = _entries[source];
+      final hit = _entries[key];
       return hit != null
           ? (document: hit, hasImages: false)
-          : _remember(source, document);
+          : _remember(key, document);
     } on RootIsolateParseError {
       if (_rootOnlySources.length >= _maximumRootOnlySources) {
         _rootOnlySources.remove(
@@ -412,8 +432,8 @@ class XvgDocumentCache {
           ),
         );
       }
-      _rootOnlySources.add(source);
-      return _parseOnRoot(source, generation);
+      _rootOnlySources.add(key);
+      return _parseOnRoot(key, generation);
     } on DocumentParseWorkerUnavailable catch (error) {
       if (error.shouldCooldown) {
         _workerUnavailableUntil = debugWorkerClock().add(debugWorkerCooldown);
@@ -430,17 +450,18 @@ class XvgDocumentCache {
           wrapWidth: null,
         );
       }
-      return _parseOnRoot(source, generation);
+      return _parseOnRoot(key, generation);
     }
   }
 
   /// A fallback must not refill a cleared cache. / 回退不得重新填充已清空的缓存。
   ({SvgDocument document, bool hasImages}) _parseOnRoot(
-    String source,
+    (String, String) key,
     int generation,
   ) {
-    if (generation == _cacheGeneration) return getOrParse(source);
-    final document = parseAnimatedSvgDocument(source);
+    if (generation == _cacheGeneration) return _getOrParse(key);
+    final (source, languageKey) = key;
+    final document = parseAnimatedSvgDocument(source, languageKey: languageKey);
     return (document: document, hasImages: documentHasImages(document));
   }
 
@@ -455,6 +476,7 @@ class XvgDocumentCache {
     _didLogWorkerUnavailable = false;
     debugWorkerClock = DateTime.now;
     debugWorkerCooldown = _documentParseWorkerCooldown;
+    debugLanguageKey = animatedSvgLanguageKey;
     clear();
   }
 

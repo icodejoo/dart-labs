@@ -3,6 +3,7 @@
 
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
+import 'api/raster.dart';
 import 'api/simple.dart';
 import 'api/svg.dart';
 
@@ -22,6 +23,94 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     required super.portManager,
   });
 
+  CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_SvgRasterInputPtr => wire
+      ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInputPtr;
+
+  CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_SvgRasterJobPtr => wire
+      ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJobPtr;
+
+  CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_SvgRasterPixelsPtr => wire
+      ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixelsPtr;
+
+  CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_SvgRasterSourcePtr => wire
+      ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSourcePtr;
+
+  @protected
+  SvgRasterInput
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    dynamic raw,
+  );
+
+  @protected
+  SvgRasterJob
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    dynamic raw,
+  );
+
+  @protected
+  SvgRasterPixels
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    dynamic raw,
+  );
+
+  @protected
+  SvgRasterSource
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    dynamic raw,
+  );
+
+  @protected
+  SvgRasterInput
+  dco_decode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    dynamic raw,
+  );
+
+  @protected
+  SvgRasterJob
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    dynamic raw,
+  );
+
+  @protected
+  SvgRasterPixels
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    dynamic raw,
+  );
+
+  @protected
+  SvgRasterSource
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    dynamic raw,
+  );
+
+  @protected
+  SvgRasterInput
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    dynamic raw,
+  );
+
+  @protected
+  SvgRasterJob
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    dynamic raw,
+  );
+
+  @protected
+  SvgRasterPixels
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    dynamic raw,
+  );
+
+  @protected
+  SvgRasterSource
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    dynamic raw,
+  );
+
   @protected
   String dco_decode_String(dynamic raw);
 
@@ -29,7 +118,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  SvgRasterPixels
+  dco_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    dynamic raw,
+  );
+
+  @protected
+  SvgRasterSource
+  dco_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    dynamic raw,
+  );
+
+  @protected
   SvgBlur dco_decode_box_autoadd_svg_blur(dynamic raw);
+
+  @protected
+  SvgContentBounds dco_decode_box_autoadd_svg_content_bounds(dynamic raw);
+
+  @protected
+  SvgDisplayList dco_decode_box_autoadd_svg_display_list(dynamic raw);
 
   @protected
   SvgEffects dco_decode_box_autoadd_svg_effects(dynamic raw);
@@ -44,10 +151,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SvgPattern dco_decode_box_autoadd_svg_pattern(dynamic raw);
 
   @protected
+  SvgRasterDelivery dco_decode_box_autoadd_svg_raster_delivery(dynamic raw);
+
+  @protected
+  SvgRasterMapping dco_decode_box_autoadd_svg_raster_mapping(dynamic raw);
+
+  @protected
+  SvgScene dco_decode_box_autoadd_svg_scene(dynamic raw);
+
+  @protected
+  SvgStrokeGeometry dco_decode_box_autoadd_svg_stroke_geometry(dynamic raw);
+
+  @protected
+  SvgStrokeStyle dco_decode_box_autoadd_svg_stroke_style(dynamic raw);
+
+  @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
 
   @protected
   double dco_decode_f_32(dynamic raw);
+
+  @protected
+  double dco_decode_f_64(dynamic raw);
 
   @protected
   int dco_decode_i_32(dynamic raw);
@@ -65,6 +190,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SvgCommand> dco_decode_list_svg_command(dynamic raw);
 
   @protected
+  List<SvgEffects> dco_decode_list_svg_effects(dynamic raw);
+
+  @protected
   List<SvgGradientStop> dco_decode_list_svg_gradient_stop(dynamic raw);
 
   @protected
@@ -74,7 +202,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SvgPath> dco_decode_list_svg_path(dynamic raw);
 
   @protected
+  String? dco_decode_opt_String(dynamic raw);
+
+  @protected
+  SvgRasterPixels?
+  dco_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    dynamic raw,
+  );
+
+  @protected
+  SvgRasterSource?
+  dco_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    dynamic raw,
+  );
+
+  @protected
   SvgBlur? dco_decode_opt_box_autoadd_svg_blur(dynamic raw);
+
+  @protected
+  SvgContentBounds? dco_decode_opt_box_autoadd_svg_content_bounds(dynamic raw);
+
+  @protected
+  SvgDisplayList? dco_decode_opt_box_autoadd_svg_display_list(dynamic raw);
 
   @protected
   SvgEffects? dco_decode_opt_box_autoadd_svg_effects(dynamic raw);
@@ -89,6 +238,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SvgPattern? dco_decode_opt_box_autoadd_svg_pattern(dynamic raw);
 
   @protected
+  SvgRasterDelivery? dco_decode_opt_box_autoadd_svg_raster_delivery(
+    dynamic raw,
+  );
+
+  @protected
+  SvgScene? dco_decode_opt_box_autoadd_svg_scene(dynamic raw);
+
+  @protected
+  SvgStrokeGeometry? dco_decode_opt_box_autoadd_svg_stroke_geometry(
+    dynamic raw,
+  );
+
+  @protected
+  SvgStrokeStyle? dco_decode_opt_box_autoadd_svg_stroke_style(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -98,6 +263,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
 
   @protected
+  PreparedSvg dco_decode_prepared_svg(dynamic raw);
+
+  @protected
   SvgBlur dco_decode_svg_blur(dynamic raw);
 
   @protected
@@ -105,6 +273,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SvgCommand dco_decode_svg_command(dynamic raw);
+
+  @protected
+  SvgContentBounds dco_decode_svg_content_bounds(dynamic raw);
+
+  @protected
+  SvgDisplayList dco_decode_svg_display_list(dynamic raw);
 
   @protected
   SvgEffects dco_decode_svg_effects(dynamic raw);
@@ -131,10 +305,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SvgPattern dco_decode_svg_pattern(dynamic raw);
 
   @protected
+  SvgRasterDelivery dco_decode_svg_raster_delivery(dynamic raw);
+
+  @protected
+  SvgRasterInputMemory dco_decode_svg_raster_input_memory(dynamic raw);
+
+  @protected
+  SvgRasterMapping dco_decode_svg_raster_mapping(dynamic raw);
+
+  @protected
   SvgScene dco_decode_svg_scene(dynamic raw);
 
   @protected
+  SvgStrokeGeometry dco_decode_svg_stroke_geometry(dynamic raw);
+
+  @protected
+  SvgStrokeStyle dco_decode_svg_stroke_style(dynamic raw);
+
+  @protected
   int dco_decode_u_32(dynamic raw);
+
+  @protected
+  BigInt dco_decode_u_64(dynamic raw);
 
   @protected
   int dco_decode_u_8(dynamic raw);
@@ -143,13 +335,110 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void dco_decode_unit(dynamic raw);
 
   @protected
+  BigInt dco_decode_usize(dynamic raw);
+
+  @protected
+  SvgRasterInput
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterJob
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterPixels
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterSource
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterInput
+  sse_decode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterJob
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterPixels
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterSource
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterInput
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterJob
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterPixels
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterSource
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  SvgRasterPixels
+  sse_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterSource
+  sse_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SvgBlur sse_decode_box_autoadd_svg_blur(SseDeserializer deserializer);
+
+  @protected
+  SvgContentBounds sse_decode_box_autoadd_svg_content_bounds(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgDisplayList sse_decode_box_autoadd_svg_display_list(
+    SseDeserializer deserializer,
+  );
 
   @protected
   SvgEffects sse_decode_box_autoadd_svg_effects(SseDeserializer deserializer);
@@ -164,10 +453,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SvgPattern sse_decode_box_autoadd_svg_pattern(SseDeserializer deserializer);
 
   @protected
+  SvgRasterDelivery sse_decode_box_autoadd_svg_raster_delivery(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterMapping sse_decode_box_autoadd_svg_raster_mapping(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgScene sse_decode_box_autoadd_svg_scene(SseDeserializer deserializer);
+
+  @protected
+  SvgStrokeGeometry sse_decode_box_autoadd_svg_stroke_geometry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgStrokeStyle sse_decode_box_autoadd_svg_stroke_style(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
   double sse_decode_f_32(SseDeserializer deserializer);
+
+  @protected
+  double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -185,6 +500,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SvgCommand> sse_decode_list_svg_command(SseDeserializer deserializer);
 
   @protected
+  List<SvgEffects> sse_decode_list_svg_effects(SseDeserializer deserializer);
+
+  @protected
   List<SvgGradientStop> sse_decode_list_svg_gradient_stop(
     SseDeserializer deserializer,
   );
@@ -196,7 +514,32 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SvgPath> sse_decode_list_svg_path(SseDeserializer deserializer);
 
   @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer);
+
+  @protected
+  SvgRasterPixels?
+  sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterSource?
+  sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SvgBlur? sse_decode_opt_box_autoadd_svg_blur(SseDeserializer deserializer);
+
+  @protected
+  SvgContentBounds? sse_decode_opt_box_autoadd_svg_content_bounds(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgDisplayList? sse_decode_opt_box_autoadd_svg_display_list(
+    SseDeserializer deserializer,
+  );
 
   @protected
   SvgEffects? sse_decode_opt_box_autoadd_svg_effects(
@@ -217,6 +560,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SvgRasterDelivery? sse_decode_opt_box_autoadd_svg_raster_delivery(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgScene? sse_decode_opt_box_autoadd_svg_scene(SseDeserializer deserializer);
+
+  @protected
+  SvgStrokeGeometry? sse_decode_opt_box_autoadd_svg_stroke_geometry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgStrokeStyle? sse_decode_opt_box_autoadd_svg_stroke_style(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -228,6 +589,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
+  PreparedSvg sse_decode_prepared_svg(SseDeserializer deserializer);
+
+  @protected
   SvgBlur sse_decode_svg_blur(SseDeserializer deserializer);
 
   @protected
@@ -235,6 +599,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   SvgCommand sse_decode_svg_command(SseDeserializer deserializer);
+
+  @protected
+  SvgContentBounds sse_decode_svg_content_bounds(SseDeserializer deserializer);
+
+  @protected
+  SvgDisplayList sse_decode_svg_display_list(SseDeserializer deserializer);
 
   @protected
   SvgEffects sse_decode_svg_effects(SseDeserializer deserializer);
@@ -261,10 +631,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   SvgPattern sse_decode_svg_pattern(SseDeserializer deserializer);
 
   @protected
+  SvgRasterDelivery sse_decode_svg_raster_delivery(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterInputMemory sse_decode_svg_raster_input_memory(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgRasterMapping sse_decode_svg_raster_mapping(SseDeserializer deserializer);
+
+  @protected
   SvgScene sse_decode_svg_scene(SseDeserializer deserializer);
 
   @protected
+  SvgStrokeGeometry sse_decode_svg_stroke_geometry(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SvgStrokeStyle sse_decode_svg_stroke_style(SseDeserializer deserializer);
+
+  @protected
   int sse_decode_u_32(SseDeserializer deserializer);
+
+  @protected
+  BigInt sse_decode_u_64(SseDeserializer deserializer);
 
   @protected
   int sse_decode_u_8(SseDeserializer deserializer);
@@ -273,13 +667,126 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_decode_unit(SseDeserializer deserializer);
 
   @protected
+  BigInt sse_decode_usize(SseDeserializer deserializer);
+
+  @protected
+  void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    SvgRasterInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    SvgRasterJob self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SvgRasterPixels self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SvgRasterSource self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    SvgRasterInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    SvgRasterJob self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SvgRasterPixels self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SvgRasterSource self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    SvgRasterInput self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    SvgRasterJob self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SvgRasterPixels self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SvgRasterSource self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void
+  sse_encode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SvgRasterPixels self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SvgRasterSource self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_svg_blur(SvgBlur self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_svg_content_bounds(
+    SvgContentBounds self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_svg_display_list(
+    SvgDisplayList self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_svg_effects(
@@ -303,10 +810,43 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_svg_raster_delivery(
+    SvgRasterDelivery self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_svg_raster_mapping(
+    SvgRasterMapping self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_svg_scene(
+    SvgScene self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_svg_stroke_geometry(
+    SvgStrokeGeometry self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_svg_stroke_style(
+    SvgStrokeStyle self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_f_32(double self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_f_64(double self, SseSerializer serializer);
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
@@ -333,6 +873,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_svg_effects(
+    List<SvgEffects> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_svg_gradient_stop(
     List<SvgGradientStop> self,
     SseSerializer serializer,
@@ -345,8 +891,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_svg_path(List<SvgPath> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer);
+
+  @protected
+  void
+  sse_encode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SvgRasterPixels? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SvgRasterSource? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_svg_blur(
     SvgBlur? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_svg_content_bounds(
+    SvgContentBounds? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_svg_display_list(
+    SvgDisplayList? self,
     SseSerializer serializer,
   );
 
@@ -375,6 +950,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_svg_raster_delivery(
+    SvgRasterDelivery? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_svg_scene(
+    SvgScene? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_svg_stroke_geometry(
+    SvgStrokeGeometry? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_svg_stroke_style(
+    SvgStrokeStyle? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
@@ -390,6 +989,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_prepared_svg(PreparedSvg self, SseSerializer serializer);
+
+  @protected
   void sse_encode_svg_blur(SvgBlur self, SseSerializer serializer);
 
   @protected
@@ -397,6 +999,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_svg_command(SvgCommand self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_svg_content_bounds(
+    SvgContentBounds self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_svg_display_list(
+    SvgDisplayList self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_svg_effects(SvgEffects self, SseSerializer serializer);
@@ -429,16 +1043,52 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_svg_pattern(SvgPattern self, SseSerializer serializer);
 
   @protected
+  void sse_encode_svg_raster_delivery(
+    SvgRasterDelivery self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_svg_raster_input_memory(
+    SvgRasterInputMemory self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_svg_raster_mapping(
+    SvgRasterMapping self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_svg_scene(SvgScene self, SseSerializer serializer);
 
   @protected
+  void sse_encode_svg_stroke_geometry(
+    SvgStrokeGeometry self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_svg_stroke_style(
+    SvgStrokeStyle self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_u_32(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_u_64(BigInt self, SseSerializer serializer);
 
   @protected
   void sse_encode_u_8(int self, SseSerializer serializer);
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_usize(BigInt self, SseSerializer serializer);
 }
 
 // Section: wire_class
@@ -454,4 +1104,140 @@ class RustLibWire implements BaseWire {
   /// The symbols are looked up in [dynamicLibrary].
   RustLibWire(ffi.DynamicLibrary dynamicLibrary)
     : _lookup = dynamicLibrary.lookup;
+
+  void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInputPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_xvg_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput',
+      );
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput =
+      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInputPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInputPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_xvg_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput',
+      );
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput =
+      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInputPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJobPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_xvg_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob',
+      );
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob =
+      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJobPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJobPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_xvg_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob',
+      );
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob =
+      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJobPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixelsPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_xvg_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels',
+      );
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels =
+      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixelsPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixelsPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_xvg_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels',
+      );
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels =
+      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixelsPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSourcePtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_xvg_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource',
+      );
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource =
+      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSourcePtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSourcePtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_xvg_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource',
+      );
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource =
+      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSourcePtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
 }

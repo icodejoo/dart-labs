@@ -391,11 +391,12 @@ class Xvg extends StatefulWidget {
   /// How the picture is inscribed into the box. / picture 如何适配到盒子。
   final BoxFit fit;
 
-  /// Composition alignment; defaults to auto for mask/clip risk. Only positive
-  /// axis-aligned scaling and translation apply; visual edges move <1 physical
-  /// pixel. Layout, hit tests and semantics retain their original positions.
+  /// Composition alignment; auto enables it for mask/clip risk or static bitmap
+  /// rendering. Only positive axis-aligned scaling and translation apply; visual
+  /// edges move <1 physical pixel. Layout, hit tests and semantics retain their
+  /// original positions.
   /// See [XvgPixelSnap] for an example.
-  /// 合成对齐默认 auto，仅遮罩/裁剪风险启用；仅平移及轴对齐正缩放生效，边缘
+  /// 合成对齐默认 auto，有遮罩/裁剪风险或使用静态位图渲染时开启；仅平移及轴对齐正缩放生效，边缘
   /// 视觉修正 <1 物理像素；布局、点击及语义保留原位置，示例见 [XvgPixelSnap]。
   final XvgPixelSnap pixelSnap;
 
@@ -539,7 +540,7 @@ class _XvgState extends State<Xvg> {
   @override
   Widget build(BuildContext context) {
     if (_needsDartEngine) {
-      final child = AnimatedXvg.string(
+      return AnimatedXvg.string(
         widget.source,
         width: widget.width,
         height: widget.height,
@@ -547,6 +548,7 @@ class _XvgState extends State<Xvg> {
         pixelSnap: widget.pixelSnap,
         alignment: widget.alignment,
         theme: widget.theme,
+        colorFilter: widget.colorFilter,
         quality: widget.quality,
         controller: widget.controller,
         animation: widget.animation,
@@ -562,9 +564,6 @@ class _XvgState extends State<Xvg> {
         onAnimationComplete: widget.onAnimationComplete,
         onAnimationLoop: widget.onAnimationLoop,
       );
-      return widget.colorFilter == null
-          ? child
-          : ColorFiltered(colorFilter: widget.colorFilter!, child: child);
     }
     return StaticXvg(
       widget.source,
@@ -666,16 +665,12 @@ class _AsyncXvg extends StatefulWidget {
   final double? height;
   final BoxFit fit;
 
-  /// Composition alignment; defaults to auto for mask/clip risk. Only positive
-  /// axis-aligned scaling and translation apply; visual edges move <1 physical
-  /// pixel. Layout, hit tests and semantics retain their original positions.
-  /// See [XvgPixelSnap] for an example.
-  /// 合成对齐默认 auto，仅遮罩/裁剪风险启用；仅平移及轴对齐正缩放生效，边缘
-  /// 视觉修正 <1 物理像素；布局、点击及语义保留原位置，示例见 [XvgPixelSnap]。
+  /// Forwarded composition alignment policy. / 转交给 Xvg 的合成对齐策略。
   final XvgPixelSnap pixelSnap;
 
   final Alignment alignment;
   final ColorFilter? colorFilter;
+
   final XvgTheme? theme;
   final XvgAnimationQuality? quality;
 

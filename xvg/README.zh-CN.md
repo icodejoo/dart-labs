@@ -34,8 +34,8 @@ pub 包仍仅支持 native 平台；未附带 web 预编译产物或自动加载
 脚本会恢复 native 桥接文件，仅产出 web 同步变体。
 网络受浏览器 CORS 限制，不支持本地 file 路径；大型动画文档在主线程解析。
 
-* **静态 SVG** 经 Rust（`usvg`）解析为缓存的 `ui.Picture`，再交给 Flutter
-  自带的 GPU 管线绘制，不走 CPU 光栅化。
+* **静态 SVG** 由 Rust（`usvg`）解析。原生平台的复杂静态组件由 Rust 后台线程
+  预渲染，其余走 `ui.Picture` 缓存与 Flutter 的 GPU 管线。
 * **动画 SVG**（SMIL：`<animate>`、`<animateTransform>`、`<animateMotion>`、
   `<set>`，以及 CSS `@keyframes`）由 xvg 自己的 Dart 侧引擎驱动：解析一次，之后每帧
   在纯 Dart 里采样并绘制，所以每帧都没有数据穿过 Rust FFI 边界。
@@ -45,7 +45,7 @@ pub 包仍仅支持 native 平台；未附带 web 预编译产物或自动加载
 
 ```yaml
 dependencies:
-  xvg: ^0.3.1
+  xvg: ^0.4.0
 ```
 
 在构建第一个 `Xvg` 组件之前，先启动一次原生（Rust）后端：
@@ -265,7 +265,7 @@ class _RemoteStringIconState extends State<RemoteStringIcon> {
 | `alignment` | `Alignment.center` | `fit` 留出空白时 picture 在盒子里的位置。类型是 `Alignment`，不是 `AlignmentGeometry`。 |
 | `colorFilter` | `null` | Flutter `ColorFilter`，两条路径都生效。动画源仅在传入滤镜时才多加一层 `ColorFiltered`。 |
 | `theme` | `null` | `XvgTheme(currentColor: …)`，解析 SVG 里的 `currentColor` 关键字（默认不透明黑色）。 |
-| `pixelSnap` | `XvgPixelSnap.auto` | 合成阶段把视口对齐到物理像素。`auto` 仅对遮罩/裁剪文档启用，`always` / `never` 强制覆盖。 |
+| `pixelSnap` | `XvgPixelSnap.auto` | 合成阶段把视口对齐到物理像素。`auto` 在有遮罩/裁剪风险时启用，`always` / `never` 强制覆盖。 |
 | `quality` | `null`（使用 `XvgAnimationQuality.defaultQuality`） | 动画吞吐与保真的取舍。Rust 路径忽略。 |
 | `controller` | `null` | 共享的 `XvgAnimationController`。与 `animation` 互斥；`playbackRate` 保持 1.0，改用控制器自己的速率。 |
 | `animation` | `null` | 由 Flutter `Animation<double>` 驱动文档时间（`value × animationSpan`）。 |
@@ -524,17 +524,35 @@ List<Widget> recolor() => const [
 ];
 ```
 
-`colorFilter` 对两条渲染路径都生效。动画 SVG 仅在传入滤镜时才多加一层
-`ColorFiltered`。取值相同的 `XvgTheme` 实例相等，所以重建它们不会破坏缓存复用。
+`colorFilter` 在两条渲染路径的适配后 SVG 视口内生效。取值相同的
+`XvgTheme` 实例相等，所以重建它们不会破坏缓存复用。
 源里的 `currentColor` 在两条路径上都通过 `XvgTheme` 控制。
 
 `Xvg.network` 按排序后的 header 值比较，`Xvg.file` 按路径比较。换源时，新内容
 加载完成前会一直显示旧 SVG。源加载会区分 assets、bundle、文件与 header 变体，
 并合并同一 key 的并发请求。HTTP 连接与响应头等待各有 30 秒超时。
 
-`pixelSnap: XvgPixelSnap.auto` 在合成阶段对齐遮罩/裁剪视口；`always`/`never`
-在所有 SVG 组件入口上覆盖该行为（仅平移与正缩放，视觉修正小于 1 个物理像素；
-布局、点击与语义保留原位置）。
+静态和动画 SVG 都裁剪到适配后的 SVG 视口与组件边界的交集，行为与浏览器
+`<img>` 一致。根元素的 `overflow` 属性会被忽略。根 `viewBox` 留边内的内容仍可见。
+
+Android、iOS、macOS、Windows 和 Linux 上，静态 SVG 组件达到 15,000 点
+（含曲线控制点）或 100 条路径时可由 Rust 后台线程调用 `resvg` 预渲染。
+Android 使用外部纹理，其他原生平台每帧上传一条。分辨率越界时先拉伸旧图，
+目标停稳后再更换位图。设置 `XvgCpuRaster.pinAndroidRasterThread = false`
+可关闭 Android 加载期间的光栅线程绑核。
+[CPU 预渲染范围与限制](doc/animation-engine-features.md#原生-cpu-预渲染)
+
+仍走 GPU 的静态 SVG 会在首个满足条件的合成帧自动缓存可见内容。准入门槛为
+15,000 点（含曲线控制点）或 100 条路径。位图固定在图片坐标中，滚动和动画时由
+Flutter 变换，缩放停稳后按新分辨率重生成。较小的插画使用整图纹理，较大的插画
+只生成与可见内容相交的分块，缺块时用旧位图或向量补齐。边界未知时按
+适配后的视口处理。`ColorFilter` 在合成时应用。全局共享
+`XvgRasterCache.byteBudget`，默认 32 MiB。
+[真机基准](benchmark/raster_cache_image_space.md#最终实现)
+
+`pixelSnap: XvgPixelSnap.auto` 在合成阶段对齐有遮罩/裁剪风险的视口。
+`always` 和 `never` 可在所有 SVG 组件入口覆盖该行为。对齐支持平移和轴对齐正缩放，
+视觉修正小于 1 个物理像素，布局、点击与语义保留原位置。
 
 ## 动画播放
 
@@ -806,6 +824,8 @@ SVG 动画在没有监听者时暂停，遵循 `timeDilation`，有限文档停�
 | `XvgAnimationLoaded`、`XvgAnimationStarted`、`XvgAnimationCompleted`、`XvgAnimationLooped`、`XvgAnimationRangeLooped`、`XvgAnimationElementBegin`、`XvgAnimationElementEnd`、`XvgAnimationElementRepeat`、`XvgAnimationError` | final 类 | 播放与元素事件；按需携带 `info`、`natural`、`iteration`、`id` / `elementId`、`error` / `stack`。 |
 | `XvgAnimationQuality` | 类 | 保真/吞吐配置：`adaptiveFrameSkipping`、`frameSkipThreshold`、`maxFrameDivisor`、`offscreenLayerFrameDivisor`、`approximateSimpleMasksAsClip`；预设 `balanced`、`exact`；全局 `defaultQuality`。 |
 | `XvgPixelSnap` | 枚举 | `auto`、`always`、`never`：视口对齐物理像素的策略。 |
+| `XvgRasterCache` | 类 | 自动分块位图缓存的静态预算和统计（`byteBudget`、`bytesUsed`、`tileCount`、`disposedTileCount`）。 |
+| `XvgCpuRaster` | 类 | Android 光栅线程绑核开关（`pinAndroidRasterThread`）。 |
 | `StringXvg`、`AssetXvg`、`NetworkXvg`、`FileXvg`、`MemoryXvg` | `ImageProvider` | 用于 `Image`、`DecorationImage`、`precacheImage`。共有参数 `width`、`height`、`colorFilter`、`theme`、`animationFrameRate`（默认 30）；另有 `source` / `assetName`+`bundle`+`package` / `url`+`headers` / `file` / `bytes`。 |
 | `RustLib` | 类 | flutter_rust_bridge 生成的入口，导出供测试使用 `RustLib.initMock()` / `RustLib.dispose()`。启动后端请优先用 `Xvg.ensureInitialized()`。 |
 
@@ -833,8 +853,7 @@ SVG 动画在没有监听者时暂停，遵循 `timeDilation`，有限文档停�
 ## 设计
 
 静态解析委托给 `usvg`（`resvg` 所基于的同一个 crate），所以静态特性的覆盖范围跟着一个
-成熟、仍在维护的解析器走，不是自己手写的。静态和动画渲染都走
-Flutter 自己的 GPU 管线，没有内容在 CPU 上光栅化。
+成熟、仍在维护的解析器走。原生 CPU 预渲染复用解析树，Flutter 绘制回退的向量场景与动画帧。
 
 ## 状态
 

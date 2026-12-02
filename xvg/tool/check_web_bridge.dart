@@ -25,7 +25,7 @@ const nativeInitializer = '''
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 2,
+            funcId: @initializerId@,
             port: port_,
           );
 ''';
@@ -37,8 +37,11 @@ const webInitializer = '''
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: @initializerId@)!;
 ''';
+
+/// FRB renumbers functions when the generated API changes. / API 变化时 FRB 会重新编号。
+const _initializerId = '@initializerId@';
 
 /// 检查并替换唯一标记，缺失或重复均拒绝继续生成。
 String replaceRequired(String source, String marker, String replacement) {
@@ -61,7 +64,19 @@ String expectedWebBridge(String native) {
     '  Future<void> crateApiSimpleInitApp();',
     '  void crateApiSimpleInitApp();',
   );
-  return replaceRequired(expected, nativeInitializer, webInitializer);
+  final marker = RegExp(
+    RegExp.escape(nativeInitializer).replaceFirst(_initializerId, r'(\d+)'),
+  );
+  final matches = marker.allMatches(expected).toList();
+  if (matches.length != 1) {
+    throw StateError('Expected exactly one generated native initializer.');
+  }
+  final id = matches.single.group(1)!;
+  return replaceRequired(
+    expected,
+    nativeInitializer.replaceFirst(_initializerId, id),
+    webInitializer.replaceFirst(_initializerId, id),
+  );
 }
 
 /// 校验转发入口及 native/web 桥接，发现覆盖或 API 脱节时抛错。

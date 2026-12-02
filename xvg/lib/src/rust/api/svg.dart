@@ -7,10 +7,12 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `append_clip_geometry`, `append_mapped_points`, `append_segments`, `append_subtree_commands`, `argb`, `build_clips_at_depth`, `build_clips`, `build_gradient`, `build_mask_at_depth`, `build_mask`, `build_pattern`, `charge_clips`, `charge_subtree`, `charge`, `check_xml_depth`, `check`, `checked_styles`, `close_opacity_layer`, `collect`, `concat`, `convert_gradient_stops`, `convert_image`, `convert_path`, `css_compound_certain`, `css_compound_matches`, `css_declarations_certain`, `css_ident`, `css_parts_match`, `css_selector_parts`, `css_space`, `css_string_end`, `current_color_insertion`, `extend_inherited`, `finish_commands`, `gaussian_blur_of`, `limit_scene_reference_depth`, `limit_source_depth`, `local_urls`, `map`, `paint_argb`, `parse_svg_document`, `parse_xml`, `resolve_paint`, `scan_css`, `some_if_present`, `source_reference_graph`, `spread_to_u8`, `stop_rgb`, `token_matrix`, `transform_to_vec6`, `try_scene_from_tree`, `usvg_options`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ExpansionBudget`, `GuardCss`, `Inherited`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`
-// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`, `default`
+import 'raster.dart';
+
+// These functions are ignored because they are not marked as `pub`: `add_unobserved_viewbox`, `append_clip_geometry`, `append_mapped_points`, `append_segments`, `append_subtree_commands`, `argb`, `blend_index`, `build_clips_at_depth`, `build_clips`, `build_gradient`, `build_mask_at_depth`, `build_mask`, `build_pattern`, `charge_clips`, `charge_subtree`, `charge`, `check_xml_depth`, `check`, `checked_styles`, `children_blend`, `close_opacity_layer`, `collect_draw_path`, `collect`, `concat`, `convert_gradient_stops`, `convert_image`, `convert_path`, `css_compound_certain`, `css_compound_matches`, `css_declarations_certain`, `css_ident`, `css_parts_match`, `css_selector_parts`, `css_space`, `css_string_end`, `current_color_insertion`, `empty`, `extend_inherited`, `finish_commands`, `finish`, `flutter_blur_bounds`, `fresh_viewbox_alias`, `gaussian_blur_of`, `has_only_css_filters`, `include_dash_caps`, `include`, `indexed_command`, `limit_scene_reference_depth`, `limit_source_depth`, `local_urls`, `map`, `multiple_paints`, `paint_argb`, `parse_default_viewport`, `parse_svg_document`, `parse_xml`, `prepare_path_geometry`, `primary`, `raster_path_points`, `raster_supported`, `reaches_raster_threshold`, `resolve_paint`, `scan_css`, `shadow_viewbox_selectors`, `some_if_present`, `source_reference_graph`, `spread_to_u8`, `stop_rgb`, `stroke_flags`, `stroke_scale`, `svg_start_tag_insert`, `token_matrix`, `transform_to_vec6`, `try_scene_from_tree`, `usvg_options`, `with_svg_tree`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ClipCost`, `ExpansionBudget`, `GuardCss`, `Inherited`, `PathGeometry`, `SceneBounds`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`
+// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`, `default`, `default`, `default`
 
 /// Parses [data] (SVG markup) into an [SvgScene]. Errors return a message.
 ///
@@ -40,6 +42,39 @@ SvgScene parseSvg({required String data, int? currentColor}) => RustLib
     .instance
     .api
     .crateApiSvgParseSvg(data: data, currentColor: currentColor);
+
+/// Prepares either a native raster source or a GPU scene. / 准备原生预渲染源或 GPU 场景。
+PreparedSvg prepareSvg({
+  required String data,
+  int? currentColor,
+  required int minPaths,
+  required int minPoints,
+}) => RustLib.instance.api.crateApiSvgPrepareSvg(
+  data: data,
+  currentColor: currentColor,
+  minPaths: minPaths,
+  minPoints: minPoints,
+);
+
+/// Prepares a static SVG on an FRB worker. / 在 FRB 工作线程准备静态 SVG。
+Future<PreparedSvg> prepareSvgAsync({
+  required String data,
+  int? currentColor,
+  required int minPaths,
+  required int minPoints,
+}) => RustLib.instance.api.crateApiSvgPrepareSvgAsync(
+  data: data,
+  currentColor: currentColor,
+  minPaths: minPaths,
+  minPoints: minPoints,
+);
+
+/// 在 FRB worker 上解析 SVG，参数、返回值和错误语义与 `parseSvg` 相同。
+Future<SvgScene> parseSvgAsync({required String data, int? currentColor}) =>
+    RustLib.instance.api.crateApiSvgParseSvgAsync(
+      data: data,
+      currentColor: currentColor,
+    );
 
 /// Parses any CSS3/SVG colour string (`red`, `cornflowerblue`, `#RGB`,
 /// `#RRGGBB`, `rgb()`, `rgba()`, `hsl()`, ...) into RGBA bytes, or returns
@@ -109,10 +144,13 @@ class SvgBlur {
   /// Vertical sigma. / 垂直 sigma。
   final double stdDevY;
 
-  const SvgBlur({required this.stdDevX, required this.stdDevY});
+  /// Rect edges or four affine-mapped corners in picture coordinates. / Picture 坐标中的矩形四边或经仿射变换的四个顶点。
+  final Float32List? region;
+
+  const SvgBlur({required this.stdDevX, required this.stdDevY, this.region});
 
   @override
-  int get hashCode => stdDevX.hashCode ^ stdDevY.hashCode;
+  int get hashCode => stdDevX.hashCode ^ stdDevY.hashCode ^ region.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -120,20 +158,15 @@ class SvgBlur {
       other is SvgBlur &&
           runtimeType == other.runtimeType &&
           stdDevX == other.stdDevX &&
-          stdDevY == other.stdDevY;
+          stdDevY == other.stdDevY &&
+          region == other.region;
 }
 
 /// One clip region: the union of a `<clipPath>`'s shapes, already mapped into
 /// absolute space.
 ///
-/// A path carrying several [SvgClip]s must be clipped by *all* of them (set
-/// intersection) — that is how nested `clip-path` on a `<clipPath>` and
-/// clip-paths inherited from several ancestor groups compose.
-///
 /// 单个裁剪区域：一个 `<clipPath>` 内各形状的并集，已映射到绝对坐标空间。
-///
-/// 一条路径若带多个 [SvgClip]，必须被**全部**裁剪（求交集）——`<clipPath>` 自身
-/// 的嵌套 `clip-path`、以及从多层祖先分组继承来的 clip-path 就是这样合成的。
+/// 链式引用与祖先分组的裁剪通过多个嵌套命令求交集。
 class SvgClip {
   /// Verbs, same encoding as [SvgPath.verbs]. / 动词，编码同 [SvgPath.verbs]。
   final Uint8List verbs;
@@ -165,12 +198,12 @@ class SvgClip {
           evenOdd == other.evenOdd;
 }
 
-/// 静态显示列表命令：0 路径、1 图片、2 opacity 入层、3 出层。
+/// 静态显示列表命令：0 路径、1 图片、2 合成入层、3 出层、4 入裁剪、5 出裁剪、6 入效果、7 出效果。
 class SvgCommand {
   /// 命令类型。
   final int kind;
 
-  /// 路径或图片下标；图层命令不用。
+  /// 路径、图片、裁剪区域下标或入层混合模式（0 为普通合成）。
   final int index;
 
   /// 入层不透明度；其他命令不用。
@@ -195,18 +228,75 @@ class SvgCommand {
           opacity == other.opacity;
 }
 
+/// Content bounds in the same coordinates as the scene paths. / 内容边界与场景路径使用同一坐标系。
+class SvgContentBounds {
+  /// Left edge. / 左边界。
+  final double left;
+
+  /// Top edge. / 上边界。
+  final double top;
+
+  /// Right edge. / 右边界。
+  final double right;
+
+  /// Bottom edge. / 下边界。
+  final double bottom;
+
+  const SvgContentBounds({
+    required this.left,
+    required this.top,
+    required this.right,
+    required this.bottom,
+  });
+
+  @override
+  int get hashCode =>
+      left.hashCode ^ top.hashCode ^ right.hashCode ^ bottom.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SvgContentBounds &&
+          runtimeType == other.runtimeType &&
+          left == other.left &&
+          top == other.top &&
+          right == other.right &&
+          bottom == other.bottom;
+}
+
+/// 含状态边界的静态场景显示列表。
+class SvgDisplayList {
+  /// 按绘制顺序排列的命令。
+  final List<SvgCommand> commands;
+
+  /// 已转到场景坐标的裁剪区域，由裁剪命令按下标引用。
+  final List<SvgClip> clips;
+
+  /// Effects applied to an entire composed group. / 作用于整组已合成内容的效果。
+  final List<SvgEffects> groupEffects;
+
+  const SvgDisplayList({
+    required this.commands,
+    required this.clips,
+    required this.groupEffects,
+  });
+
+  @override
+  int get hashCode =>
+      commands.hashCode ^ clips.hashCode ^ groupEffects.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SvgDisplayList &&
+          runtimeType == other.runtimeType &&
+          commands == other.commands &&
+          clips == other.clips &&
+          groupEffects == other.groupEffects;
+}
+
 /// Bundles the clip/mask/blur/pattern fields that only apply to a minority of
-/// paths (those under a `<clipPath>`/`<mask>`/blur `<filter>`, or painted
-/// with a `<pattern>`). Grouped into one struct — rather than left as five
-/// separate `Option`/`Vec` fields on [SvgPath] — so the overwhelmingly common
-/// "no such feature" case serializes as a single `None` tag over FFI instead
-/// of five independent empty/`None` tags.
-///
-/// 打包裁剪/遮罩/模糊/图案这几个只有少数路径用得到的字段（位于
-/// `<clipPath>`/`<mask>`/模糊 `<filter>` 之下，或用 `<pattern>` 上色的路径）。
-/// 归并成一个结构体——而不是在 [SvgPath] 上留 5 个独立的 `Option`/`Vec`
-/// 字段——这样绝大多数"没有用到这些特效"的情况，跨 FFI 时只序列化一个
-/// `None` tag，而不是 5 个各自独立的空/`None` tag。
+/// 打包路径的遮罩、模糊和图案；普通路径跨 FFI 时只序列化一个空值标记。
 class SvgEffects {
   /// Fill pattern, when the fill paint is a `<pattern>` (in which case
   /// [SvgPath::fill_argb] is only a grey fallback). / 填充图案，填充为
@@ -216,13 +306,6 @@ class SvgEffects {
   /// Stroke pattern, when the stroke paint is a `<pattern>`.
   /// 描边图案，描边为 `<pattern>` 时使用。
   final SvgPattern? strokePattern;
-
-  /// Clip regions inherited from ancestor groups; the path must be clipped
-  /// by all of them (intersection). Empty when unclipped.
-  ///
-  /// 从祖先分组继承来的裁剪区域；该路径必须被全部裁剪（求交集）。
-  /// 无裁剪时为空。
-  final List<SvgClip> clips;
 
   /// Mask inherited from the nearest ancestor group that declares one.
   /// 来自最近一个声明了遮罩的祖先分组的遮罩。
@@ -236,7 +319,6 @@ class SvgEffects {
   const SvgEffects({
     this.fillPattern,
     this.strokePattern,
-    required this.clips,
     this.mask,
     this.blur,
   });
@@ -245,7 +327,6 @@ class SvgEffects {
   int get hashCode =>
       fillPattern.hashCode ^
       strokePattern.hashCode ^
-      clips.hashCode ^
       mask.hashCode ^
       blur.hashCode;
 
@@ -256,7 +337,6 @@ class SvgEffects {
           runtimeType == other.runtimeType &&
           fillPattern == other.fillPattern &&
           strokePattern == other.strokePattern &&
-          clips == other.clips &&
           mask == other.mask &&
           blur == other.blur;
 }
@@ -323,9 +403,7 @@ class SvgGradient {
   /// 仅径向：半径（局部空间）；线性时不使用。
   final double radius;
 
-  /// Radial only: local-to-absolute affine `[a, b, c, d, e, f]`; empty for
-  /// linear.
-  /// 仅径向：局部到绝对空间的仿射变换 `[a, b, c, d, e, f]`；线性时为空。
+  /// Gradient-to-path affine `[a, b, c, d, e, f]`, empty for identity. / 渐变到路径的仿射变换，单位矩阵时为空。
   final Float32List matrix;
 
   /// Color stops, in offset order. / 色标，按 offset 顺序排列。
@@ -441,11 +519,6 @@ class SvgImage {
   /// Encoding format of [data]. / [data] 的编码格式。
   final SvgImageFormat format;
 
-  /// Clip regions inherited from ancestor groups, same semantics as
-  /// [SvgEffects.clips]. / 从祖先分组继承的裁剪区域，语义同
-  /// [SvgEffects.clips]。
-  final List<SvgClip> clips;
-
   /// Mask inherited from the nearest ancestor group that declares one,
   /// same semantics as [SvgEffects.mask]. / 来自最近声明了遮罩的祖先分组的
   /// 遮罩，语义同 [SvgEffects.mask]。
@@ -463,7 +536,6 @@ class SvgImage {
     required this.matrix,
     required this.data,
     required this.format,
-    required this.clips,
     this.mask,
     this.blur,
   });
@@ -477,7 +549,6 @@ class SvgImage {
       matrix.hashCode ^
       data.hashCode ^
       format.hashCode ^
-      clips.hashCode ^
       mask.hashCode ^
       blur.hashCode;
 
@@ -493,7 +564,6 @@ class SvgImage {
           matrix == other.matrix &&
           data == other.data &&
           format == other.format &&
-          clips == other.clips &&
           mask == other.mask &&
           blur == other.blur;
 }
@@ -570,14 +640,12 @@ class SvgMask {
           commands == other.commands;
 }
 
-/// One path node: geometry (in absolute coords) plus fill/stroke.
-///
-/// 单个路径节点：几何（绝对坐标）+ 填充/描边。
+/// One path node: geometry and its fill and stroke. / 单个路径节点的几何、填充和描边。
 class SvgPath {
   /// Verbs: 0=move 1=line 2=quad 3=cubic 4=close. / 动词：0 移动 1 直线 2 二次 3 三次 4 闭合。
   final Uint8List verbs;
 
-  /// Flattened x,y coordinate pairs. / 扁平的 x,y 坐标对。
+  /// Flattened x,y pairs, local if stroke_style has a matrix. / 扁平的 x,y 坐标对，有描边矩阵时为局部坐标。
   final Float32List points;
 
   /// Whether a fill is present. / 是否有填充。
@@ -595,8 +663,11 @@ class SvgPath {
   /// Stroke color as 0xAARRGGBB. / 描边色 0xAARRGGBB。
   final int strokeArgb;
 
-  /// Stroke width in px. / 描边宽度（px）。
+  /// Stroke width in path coordinates. / 路径坐标中的描边宽度。
   final double strokeWidth;
+
+  /// Non-default stroke style or extra geometry. / 非默认描边样式或附加几何。
+  final SvgStrokeStyle? strokeStyle;
 
   /// Paint order: true paints stroke before fill (`paint-order="stroke fill"`),
   /// false (default) paints fill before stroke.
@@ -634,6 +705,7 @@ class SvgPath {
     required this.hasStroke,
     required this.strokeArgb,
     required this.strokeWidth,
+    this.strokeStyle,
     required this.strokeFirst,
     this.fillGradient,
     this.strokeGradient,
@@ -650,6 +722,7 @@ class SvgPath {
       hasStroke.hashCode ^
       strokeArgb.hashCode ^
       strokeWidth.hashCode ^
+      strokeStyle.hashCode ^
       strokeFirst.hashCode ^
       fillGradient.hashCode ^
       strokeGradient.hashCode ^
@@ -668,6 +741,7 @@ class SvgPath {
           hasStroke == other.hasStroke &&
           strokeArgb == other.strokeArgb &&
           strokeWidth == other.strokeWidth &&
+          strokeStyle == other.strokeStyle &&
           strokeFirst == other.strokeFirst &&
           fillGradient == other.fillGradient &&
           strokeGradient == other.strokeGradient &&
@@ -766,25 +840,25 @@ class SvgScene {
   /// Intrinsic height in px. / 固有高（px）。
   final double height;
 
-  /// Draw commands in paint order. / 按绘制顺序排列的绘制命令。
+  /// 解析后的路径，按文档顺序排列。
   final List<SvgPath> paths;
 
-  /// 含 opacity 时的有序重放命令；为空时沿用原有扁平绘制。
-  final List<SvgCommand> commands;
+  /// 含透明度或裁剪时提供有序重放；普通图标只传一个空值标记。
+  final SvgDisplayList? displayList;
 
-  /// Embedded raster images, in document order (drawn before [paths] — a
-  /// simplifying z-order assumption when [commands] is empty).
-  ///
-  /// 内嵌位图，按文档顺序排列（在 [paths] 之前绘制——简化的 z-order 假设，
-  /// 有 [commands] 时按命令顺序绘制）。
+  /// 内嵌位图，按文档顺序排列；无透明度层时先于路径绘制。
   final List<SvgImage> images;
+
+  /// Conservative paint bounds in picture coordinates. / Picture 坐标中的保守绘制边界。
+  final SvgContentBounds? contentBounds;
 
   const SvgScene({
     required this.width,
     required this.height,
     required this.paths,
-    required this.commands,
+    this.displayList,
     required this.images,
+    this.contentBounds,
   });
 
   @override
@@ -792,8 +866,9 @@ class SvgScene {
       width.hashCode ^
       height.hashCode ^
       paths.hashCode ^
-      commands.hashCode ^
-      images.hashCode;
+      displayList.hashCode ^
+      images.hashCode ^
+      contentBounds.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -803,6 +878,68 @@ class SvgScene {
           width == other.width &&
           height == other.height &&
           paths == other.paths &&
-          commands == other.commands &&
-          images == other.images;
+          displayList == other.displayList &&
+          images == other.images &&
+          contentBounds == other.contentBounds;
+}
+
+/// A pre-cut dash or stroke outline. / 预切的虚线或描边轮廓。
+class SvgStrokeGeometry {
+  /// Segment commands in SvgPath encoding. / 采用 SvgPath 编码的路径命令。
+  final Uint8List verbs;
+
+  /// Flattened points in the same space as the path. / 与原路径处在同一空间的扁平点集。
+  final Float32List points;
+
+  const SvgStrokeGeometry({required this.verbs, required this.points});
+
+  @override
+  int get hashCode => verbs.hashCode ^ points.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SvgStrokeGeometry &&
+          runtimeType == other.runtimeType &&
+          verbs == other.verbs &&
+          points == other.points;
+}
+
+/// Stroke information used only outside the default fast path. / 仅非默认描边携带的重放信息。
+class SvgStrokeStyle {
+  /// Cap in bits 0–1, join in bits 2–3, filled outline in bit 4. / 低两位端点、接着两位连接、第 4 位标记轮廓填充。
+  final int flags;
+
+  /// Miter limit in stroke-width units. / 以线宽为单位的斜接限制。
+  final double miterLimit;
+
+  /// Optional local-to-picture affine in SVG order. / 可选的 SVG 顺序局部到 Picture 仿射矩阵。
+  final Float32List? matrix;
+
+  /// Distinct stroke geometry when the original path is needed for fill. / 填充需要原路径时单独携带的描边几何。
+  final SvgStrokeGeometry? geometry;
+
+  const SvgStrokeStyle({
+    required this.flags,
+    required this.miterLimit,
+    this.matrix,
+    this.geometry,
+  });
+
+  @override
+  int get hashCode =>
+      flags.hashCode ^
+      miterLimit.hashCode ^
+      matrix.hashCode ^
+      geometry.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SvgStrokeStyle &&
+          runtimeType == other.runtimeType &&
+          flags == other.flags &&
+          miterLimit == other.miterLimit &&
+          matrix == other.matrix &&
+          geometry == other.geometry;
 }

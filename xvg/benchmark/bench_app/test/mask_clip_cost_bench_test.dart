@@ -48,38 +48,18 @@ void main() {
     /// [frames] — how many frames to simulate. / 模拟多少帧。
     ///
     /// Returns the elapsed time. / 返回耗时。
-    Duration run({
+    ({Duration elapsed, int geometry}) run({
       required bool approximate,
       int frames = 60,
       bool advanceTime = true,
     }) {
-      final stopwatch = Stopwatch()..start();
-      for (var frame = 0; frame < frames; frame++) {
-        // Default: advance the timeline like a real 60Hz clock so masks
-        // genuinely move between frames, which is the realistic case and the
-        // one where the clip path has to be rebuilt.
-        //
-        // 默认：像真实 60Hz 时钟那样推进时间线，使 mask 在帧间真的在动——这是现实
-        // 情形，也是裁剪路径必须重建的那种情形。
-        //
-        // `advanceTime: false` pins one instant, so every mask samples
-        // identically on every frame and the clip-path signature cache hits
-        // 100% of the time. Comparing the two isolates how much of the fast
-        // path's cost the cache actually removes — the moving case is the
-        // realistic one, the pinned case is the cache's best case.
-        //
-        // `advanceTime: false` 把时刻钉死，于是每个 mask 每帧采样完全相同，裁剪
-        // 路径签名缓存 100% 命中。两者对比能隔离出缓存到底消掉了快路径多少开销
-        // ——移动的那种是现实情形，钉死的那种是缓存的最好情形。
-        final time = advanceTime
-            ? Duration(microseconds: frame * 16667)
-            : const Duration(milliseconds: 400);
-        for (final document in documents) {
-          final recorder = ui.PictureRecorder();
+      final clock = ValueNotifier(Duration.zero);
+      final painters = [
+        for (final document in documents)
           AnimatedSvgPainter(
             root: document.root,
             intrinsicSize: Size(document.width, document.height),
-            clock: ValueNotifier(time),
+            clock: clock,
             theme: const XvgTheme(),
             fit: BoxFit.contain,
             alignment: Alignment.center,
@@ -87,12 +67,28 @@ void main() {
             clipPaths: document.clipPaths,
             masks: document.masks,
             approximateMasks: () => approximate,
-          ).paint(Canvas(recorder), const Size(32, 32));
-          recorder.endRecording();
+          ),
+      ];
+      final stopwatch = Stopwatch()..start();
+      for (var frame = 0; frame < frames; frame++) {
+        clock.value = advanceTime
+            ? Duration(microseconds: frame * 16667)
+            : const Duration(milliseconds: 400);
+        for (final painter in painters) {
+          final recorder = ui.PictureRecorder();
+          painter.paint(Canvas(recorder), const Size(32, 32));
+          recorder.endRecording().dispose();
         }
       }
       stopwatch.stop();
-      return stopwatch.elapsed;
+      clock.dispose();
+      return (
+        elapsed: stopwatch.elapsed,
+        geometry: painters.fold(
+          0,
+          (total, painter) => total + painter.debugMaskGeometryComputations,
+        ),
+      );
     }
 
     // Warm both paths (JIT, geometry caches, eligibility flags) before timing.
@@ -106,19 +102,27 @@ void main() {
     //
     // 取 N 次最小值：与 tool/run_micro.ps1 相同的口径，因为最小值会从下方收敛到
     // 真实开销，而均值会把调度噪声带进来。
+    var exactGeometry = 0;
+    var pinnedGeometry = 0;
     var exactBest = const Duration(days: 1);
     var approxBest = const Duration(days: 1);
     for (var i = 0; i < 5; i++) {
       final exact = run(approximate: false);
-      if (exact < exactBest) exactBest = exact;
+      if (exact.elapsed < exactBest) {
+        exactBest = exact.elapsed;
+        exactGeometry = exact.geometry;
+      }
       final approx = run(approximate: true);
-      if (approx < approxBest) approxBest = approx;
+      if (approx.elapsed < approxBest) approxBest = approx.elapsed;
     }
 
     var approxPinnedBest = const Duration(days: 1);
     for (var i = 0; i < 5; i++) {
       final pinned = run(approximate: true, advanceTime: false);
-      if (pinned < approxPinnedBest) approxPinnedBest = pinned;
+      if (pinned.elapsed < approxPinnedBest) {
+        approxPinnedBest = pinned.elapsed;
+        pinnedGeometry = pinned.geometry;
+      }
     }
 
     final perFrameExactUs = exactBest.inMicroseconds / 60;
@@ -127,6 +131,7 @@ void main() {
     // ignore: avoid_print
     print(
       'maskBearingDocuments=${documents.length} '
+      'exact_geometry=$exactGeometry pinned_geometry=$pinnedGeometry '
       'exact_us_per_frame_all_docs=${perFrameExactUs.toStringAsFixed(1)} '
       'approx_us_per_frame_all_docs=${perFrameApproxUs.toStringAsFixed(1)} '
       'delta_us=${(perFrameApproxUs - perFrameExactUs).toStringAsFixed(1)} '
