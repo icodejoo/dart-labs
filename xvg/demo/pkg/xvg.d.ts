@@ -23,17 +23,6 @@ declare namespace wasm_bindgen {
 
     export function frb_dart_fn_deliver_output(call_id: number, ptr_: any, rust_vec_len_: number, data_len_: number): void;
 
-    /**
-     * # Safety
-     *
-     * This should never be called manually.
-     */
-    export function frb_dart_opaque_dart2rust_encode(handle: any, dart_handler_port: any): number;
-
-    export function frb_dart_opaque_drop_thread_box_persistent_handle(ptr: number): void;
-
-    export function frb_dart_opaque_rust2dart_decode(ptr: number): any;
-
     export function frb_get_rust_content_hash(): number;
 
     export function frb_pde_ffi_dispatcher_primary(func_id: number, port_: any, ptr_: any, rust_vec_len_: number, data_len_: number): void;
@@ -49,6 +38,22 @@ declare namespace wasm_bindgen {
      */
     export function receive_transfer_closure(payload: number, transfer: any[]): void;
 
+    export function rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(ptr: number): void;
+
+    export function rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(ptr: number): void;
+
+    export function rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(ptr: number): void;
+
+    export function rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(ptr: number): void;
+
+    export function rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(ptr: number): void;
+
+    export function rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(ptr: number): void;
+
+    export function rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(ptr: number): void;
+
+    export function rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(ptr: number): void;
+
     export function wasm_start_callback(): void;
 
 }
@@ -58,22 +63,26 @@ declare interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_workerpool_free: (a: number, b: number) => void;
     readonly frb_dart_fn_deliver_output: (a: number, b: any, c: number, d: number) => void;
-    readonly frb_dart_opaque_dart2rust_encode: (a: any, b: any) => number;
-    readonly frb_dart_opaque_drop_thread_box_persistent_handle: (a: number) => void;
-    readonly frb_dart_opaque_rust2dart_decode: (a: number) => any;
     readonly frb_get_rust_content_hash: () => number;
     readonly frb_pde_ffi_dispatcher_primary: (a: number, b: any, c: any, d: number, e: number) => void;
     readonly frb_pde_ffi_dispatcher_sync: (a: number, b: any, c: number, d: number) => any;
+    readonly receive_transfer_closure: (a: number, b: number, c: number, d: number) => void;
+    readonly rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput: (a: number) => void;
+    readonly rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob: (a: number) => void;
+    readonly rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels: (a: number) => void;
+    readonly rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource: (a: number) => void;
+    readonly rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput: (a: number) => void;
+    readonly rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob: (a: number) => void;
+    readonly rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels: (a: number) => void;
     readonly frb_rust_vec_u8_free: (a: number, b: number) => void;
     readonly frb_rust_vec_u8_new: (a: number) => number;
     readonly frb_rust_vec_u8_resize: (a: number, b: number, c: number) => number;
-    readonly receive_transfer_closure: (a: number, b: number, c: number, d: number) => void;
+    readonly rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource: (a: number) => void;
     readonly wasm_start_callback: () => void;
     readonly workerpool_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly workerpool_new_raw: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
-    readonly __wasm_bindgen_func_elem_681: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_681_12: (a: number, b: number, c: any) => void;
-    readonly __wasm_bindgen_func_elem_697: (a: number, b: number) => void;
+    readonly __wasm_bindgen_func_elem_697: (a: number, b: number, c: any) => void;
+    readonly __wasm_bindgen_func_elem_697_17: (a: number, b: number, c: any) => void;
     readonly __wbindgen_export: (a: number, b: number) => number;
     readonly __wbindgen_export2: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_export3: (a: number, b: number, c: number) => void;
