@@ -20,11 +20,15 @@
 // 拒绝做 LTO——那会悄悄关掉体积优化赖以生效的 `lto = true`。用
 // `std::time::Instant` 加一个计数用全局分配器，足够产出本harness要的前后对比。
 
-use std::alloc::{GlobalAlloc, Layout, System};
+use std::alloc::{GlobalAlloc, Layout};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use crate::api::svg::{parse_svg_with_merge_policy as parse_svg, scene_from_tree};
+use crate::api::svg::{parse_svg, scene_from_tree};
+#[cfg(not(target_family = "wasm"))]
+use crate::raster::deferred::ALLOCATOR as SYSTEM;
+#[cfg(target_family = "wasm")]
+use std::alloc::System as SYSTEM;
 
 /// Wraps the system allocator to count allocations while [COUNTING] is on.
 ///
@@ -47,11 +51,11 @@ unsafe impl GlobalAlloc for CountingAlloc {
             ALLOCS.fetch_add(1, Ordering::Relaxed);
             ALLOC_BYTES.fetch_add(layout.size() as u64, Ordering::Relaxed);
         }
-        System.alloc(layout)
+        SYSTEM.alloc(layout)
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        System.dealloc(ptr, layout)
+        SYSTEM.dealloc(ptr, layout)
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
@@ -59,7 +63,7 @@ unsafe impl GlobalAlloc for CountingAlloc {
             ALLOCS.fetch_add(1, Ordering::Relaxed);
             ALLOC_BYTES.fetch_add(new_size as u64, Ordering::Relaxed);
         }
-        System.realloc(ptr, layout, new_size)
+        SYSTEM.realloc(ptr, layout, new_size)
     }
 }
 
@@ -216,7 +220,14 @@ impl std::fmt::Display for Stats {
 
 fn stats(mut samples: Vec<f64>) -> Stats {
     if samples.is_empty() {
-        return Stats { n: 0, avg: 0.0, p50: 0.0, p90: 0.0, p99: 0.0, max: 0.0 };
+        return Stats {
+            n: 0,
+            avg: 0.0,
+            p50: 0.0,
+            p90: 0.0,
+            p99: 0.0,
+            max: 0.0,
+        };
     }
     samples.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let n = samples.len();
@@ -236,7 +247,8 @@ fn stats(mut samples: Vec<f64>) -> Stats {
 fn time_corpus(corpus: &[String], current_color: Option<u32>) -> Stats {
     for _ in 0..WARMUP {
         for s in corpus {
-            let _ = std::hint::black_box(parse_svg(s.clone(), current_color, true).map(|s| s.paths.len()));
+            let _ =
+                std::hint::black_box(parse_svg(s.clone(), current_color).map(|s| s.paths.len()));
         }
     }
     let mut samples = Vec::with_capacity(corpus.len() * PASSES);
@@ -250,7 +262,7 @@ fn time_corpus(corpus: &[String], current_color: Option<u32>) -> Stats {
             // String；克隆放在计时窗口之外，只测解析本身。
             let owned = s.clone();
             let t = Instant::now();
-            let out = parse_svg(owned, current_color, true);
+            let out = parse_svg(owned, current_color);
             let dt = t.elapsed();
             let _ = std::hint::black_box(out.map(|s| s.paths.len()));
             samples.push(dt.as_nanos() as f64 / 1000.0);
@@ -307,7 +319,7 @@ fn alloc_corpus(corpus: &[String], current_color: Option<u32>) -> (f64, f64) {
     ALLOC_BYTES.store(0, Ordering::Relaxed);
     COUNTING.store(true, Ordering::Relaxed);
     for s in &owned {
-        let scene = parse_svg(s.clone(), current_color, true);
+        let scene = parse_svg(s.clone(), current_color);
         let _ = std::hint::black_box(scene.map(|s| s.paths.len()));
     }
     COUNTING.store(false, Ordering::Relaxed);
@@ -414,10 +426,8 @@ fn time_sse_encode(corpus: &[String]) -> (Stats, f64) {
     use crate::frb_generated::SseEncode;
     use flutter_rust_bridge::for_generated::SseSerializer;
 
-    let scenes: Vec<crate::api::svg::SvgScene> = build_trees(corpus)
-        .iter()
-        .map(scene_from_tree)
-        .collect();
+    let scenes: Vec<crate::api::svg::SvgScene> =
+        build_trees(corpus).iter().map(scene_from_tree).collect();
     let mut samples = Vec::with_capacity(scenes.len() * PASSES);
     let mut total_bytes = 0u64;
     for pass in 0..(PASSES + WARMUP) {
@@ -477,52 +487,123 @@ fn time_usvg_phases(corpus: &[String]) -> (Stats, Stats) {
 /// 对整个语料的每个 verb 字节与每个点的 `f32` 原始位做 FNV-1a，使几何改动能被
 /// 证明为**逐位一致**，而不只是"测试还过"。对比改动前后打印的值即可。
 fn fingerprint(corpus: &[String], current_color: Option<u32>) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut eat = |b: u8| {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x100_0000_01b3);
-    };
-    let eat_f32 = |v: f32, eat: &mut dyn FnMut(u8)| {
-        for b in v.to_bits().to_le_bytes() {
-            eat(b);
+    let mut hash = GeometryFingerprint(0xcbf2_9ce4_8422_2325);
+    for source in corpus {
+        hash.scene(&parse_svg(source.clone(), current_color).expect("corpus must parse"));
+    }
+    hash.0
+}
+
+/// FNV-1a writer for the replay's geometric structure. / 回放几何结构的 FNV-1a 写入器。
+struct GeometryFingerprint(u64);
+
+impl GeometryFingerprint {
+    /// Adds bytes in wire order. / 按传输顺序计入字节。
+    fn bytes(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 ^= u64::from(*byte);
+            self.0 = self.0.wrapping_mul(0x100_0000_01b3);
         }
-    };
-    // 路径和裁剪使用相同的几何字节顺序。
-    let eat_geometry = |verbs: &[u8], points: &[f32], eat: &mut dyn FnMut(u8)| {
-        for &verb in verbs {
-            eat(verb);
+    }
+
+    /// Preserves length and raw float bits. / 保留长度与浮点原始位。
+    fn floats(&mut self, values: &[f32]) {
+        self.bytes(&(values.len() as u64).to_le_bytes());
+        for value in values {
+            self.bytes(&value.to_bits().to_le_bytes());
         }
-        for &point in points {
-            eat_f32(point, eat);
+    }
+
+    /// Encodes one path stream with framing. / 编码一个有边界标记的路径流。
+    fn geometry(&mut self, verbs: &[u8], points: &[f32]) {
+        self.bytes(&(verbs.len() as u64).to_le_bytes());
+        self.bytes(verbs);
+        self.floats(points);
+    }
+
+    /// Includes draw order, clip ownership and composed layer scopes. / 计入绘制顺序、裁剪归属和合成边界。
+    fn commands(&mut self, commands: &[crate::api::svg::SvgCommand]) {
+        self.bytes(&(commands.len() as u64).to_le_bytes());
+        for command in commands {
+            self.bytes(&[command.kind]);
+            self.bytes(&command.index.to_le_bytes());
+            self.floats(&[command.opacity]);
         }
-    };
-    let walk = |paths: &[crate::api::svg::SvgPath], eat: &mut dyn FnMut(u8)| {
+    }
+
+    /// Walks fill and stroke streams plus reusable subpictures. / 遍历填充、描边流和可复用子图。
+    fn paths(&mut self, paths: &[crate::api::svg::SvgPath]) {
+        self.bytes(&(paths.len() as u64).to_le_bytes());
         for path in paths {
-            eat_geometry(&path.verbs, &path.points, eat);
-        }
-    };
-    for s in corpus {
-        let scene = parse_svg(s.clone(), current_color, true).expect("corpus must parse");
-        eat_f32(scene.width, &mut eat);
-        eat_f32(scene.height, &mut eat);
-        walk(&scene.paths, &mut eat);
-        if let Some(list) = &scene.display_list {
-            for clip in &list.clips {
-                eat_geometry(&clip.verbs, &clip.points, &mut eat);
+            self.geometry(&path.verbs, &path.points);
+            if let Some(stroke) = &path.stroke_style {
+                self.bytes(&[stroke.flags]);
+                self.floats(&[stroke.miter_limit]);
+                self.floats(stroke.matrix.as_deref().unwrap_or_default());
+                if let Some(geometry) = &stroke.geometry {
+                    self.geometry(&geometry.verbs, &geometry.points);
+                }
             }
-        }
-        for p in &scene.paths {
-            if let Some(e) = &p.effects {
-                if let Some(m) = &e.mask {
-                    walk(&m.paths, &mut eat);
-                }
-                if let Some(pat) = &e.fill_pattern {
-                    walk(&pat.paths, &mut eat);
-                }
+            if let Some(effects) = &path.effects {
+                self.effects(effects);
             }
         }
     }
-    h
+
+    /// Includes geometry and scopes of masks and both pattern paints. / 计入遮罩与两类图案的几何及边界。
+    fn effects(&mut self, effects: &crate::api::svg::SvgEffects) {
+        if let Some(mask) = &effects.mask {
+            self.paths(&mask.paths);
+            self.commands(&mask.commands);
+        }
+        for pattern in [&effects.fill_pattern, &effects.stroke_pattern]
+            .into_iter()
+            .flatten()
+        {
+            self.paths(&pattern.paths);
+            self.commands(&pattern.commands);
+        }
+    }
+
+    /// Encodes a standalone display list. / 编码独立显示列表。
+    fn scene(&mut self, scene: &crate::api::svg::SvgScene) {
+        self.floats(&[scene.width, scene.height]);
+        self.paths(&scene.paths);
+        if let Some(list) = &scene.display_list {
+            self.commands(&list.commands);
+            for clip in &list.clips {
+                self.bytes(&[u8::from(clip.even_odd)]);
+                self.geometry(&clip.verbs, &clip.points);
+            }
+            for effect in &list.group_effects {
+                self.effects(effect);
+            }
+        }
+    }
+}
+
+/// Changes only clip ownership or the separate dash stream and checks the hash. / 单独改变裁剪归属或虚线流并核对指纹。
+#[test]
+fn fingerprint_tracks_clip_scope_and_separate_stroke_stream() {
+    let source = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='40'><defs><clipPath id='c'><circle cx='20' cy='20' r='15'/></clipPath></defs><rect clip-path='url(#c)' width='30' height='30' stroke='red' stroke-dasharray='3 2'/><circle cx='15' cy='15' r='5'/></svg>";
+    let original = parse_svg(source.into(), None).unwrap();
+    let hash = |scene: &crate::api::svg::SvgScene| {
+        let mut hash = GeometryFingerprint(0xcbf2_9ce4_8422_2325);
+        hash.scene(scene);
+        hash.0
+    };
+    let mut different_clip = original.clone();
+    let commands = &mut different_clip.display_list.as_mut().unwrap().commands;
+    let draw = commands
+        .iter()
+        .position(|command| command.kind == 0)
+        .unwrap();
+    commands[draw].index = 1;
+    assert_ne!(hash(&original), hash(&different_clip));
+    let mut different_stroke = original.clone();
+    let stroke = different_stroke.paths[0].stroke_style.as_mut().unwrap();
+    stroke.geometry.as_mut().unwrap().points[0] += 1.0;
+    assert_ne!(hash(&original), hash(&different_stroke));
 }
 
 #[test]

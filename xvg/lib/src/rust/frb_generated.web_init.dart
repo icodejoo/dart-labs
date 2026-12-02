@@ -3,6 +3,7 @@
 
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
+import 'api/raster.dart';
 import 'api/simple.dart';
 import 'api/svg.dart';
 
@@ -70,7 +71,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -1086216844;
+  int get rustContentHash => -1204985255;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -82,25 +83,113 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
 }
 
 abstract class RustLibApi extends BaseApi {
+  SvgRasterInputMemory crateApiRasterSvgRasterInputMemory({
+    required SvgRasterInput that,
+  });
+
+  Future<PreparedSvg> crateApiRasterSvgRasterInputPrepare({
+    required SvgRasterInput that,
+    required int length,
+    int? currentColor,
+    required int minPaths,
+    required int minPoints,
+  });
+
+  void crateApiRasterSvgRasterJobCancel({required SvgRasterJob that});
+
+  SvgRasterPixels? crateApiRasterSvgRasterJobClaim({
+    required SvgRasterJob that,
+  });
+
+  void crateApiRasterSvgRasterJobPresented({required SvgRasterJob that});
+
+  Future<SvgRasterDelivery> crateApiRasterSvgRasterJobWait({
+    required SvgRasterJob that,
+  });
+
+  BigInt crateApiRasterSvgRasterPixelsAddress({required SvgRasterPixels that});
+
+  SvgRasterJob crateApiRasterSvgRasterSourceStart({
+    required SvgRasterSource that,
+    required SvgRasterMapping mapping,
+    required int surfaceBatch,
+    required int bandRows,
+    required bool pinRasterThread,
+  });
+
+  Future<SvgScene> crateApiRasterSvgRasterSourceVector({
+    required SvgRasterSource that,
+  });
+
+  Future<SvgRasterInput> crateApiRasterAllocateSvgRasterInput({
+    required int utf16Length,
+  });
+
   String crateApiSimpleGreet({required String name});
 
   void crateApiSimpleInitApp();
 
   Uint8List? crateApiSvgParseColor({required String s});
 
-  Future<SvgScene> crateApiSvgParseSvgAsyncWithMergePolicy({
-    required String data,
-    int? currentColor,
-    bool allowPathMerge = false,
-  });
+  SvgScene crateApiSvgParseSvg({required String data, int? currentColor});
 
-  SvgScene crateApiSvgParseSvgWithMergePolicy({
+  Future<SvgScene> crateApiSvgParseSvgAsync({
     required String data,
     int? currentColor,
-    bool allowPathMerge = false,
   });
 
   Float32List? crateApiSvgParseTransform({required String s});
+
+  PreparedSvg crateApiSvgPrepareSvg({
+    required String data,
+    int? currentColor,
+    required int minPaths,
+    required int minPoints,
+  });
+
+  Future<PreparedSvg> crateApiSvgPrepareSvgAsync({
+    required String data,
+    int? currentColor,
+    required int minPaths,
+    required int minPoints,
+  });
+
+  void crateApiRasterTrimSvgRasterMemory();
+
+  RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_SvgRasterInput;
+
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_SvgRasterInput;
+
+  CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_SvgRasterInputPtr;
+
+  RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_SvgRasterJob;
+
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_SvgRasterJob;
+
+  CrossPlatformFinalizerArg get rust_arc_decrement_strong_count_SvgRasterJobPtr;
+
+  RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_SvgRasterPixels;
+
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_SvgRasterPixels;
+
+  CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_SvgRasterPixelsPtr;
+
+  RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_SvgRasterSource;
+
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_SvgRasterSource;
+
+  CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_SvgRasterSourcePtr;
 }
 
 class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
@@ -112,13 +201,350 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   });
 
   @override
+  SvgRasterInputMemory crateApiRasterSvgRasterInputMemory({
+    required SvgRasterInput that,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_svg_raster_input_memory,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiRasterSvgRasterInputMemoryConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRasterSvgRasterInputMemoryConstMeta =>
+      const TaskConstMeta(
+        debugName: "SvgRasterInput_memory",
+        argNames: ["that"],
+      );
+
+  @override
+  Future<PreparedSvg> crateApiRasterSvgRasterInputPrepare({
+    required SvgRasterInput that,
+    required int length,
+    int? currentColor,
+    required int minPaths,
+    required int minPoints,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+            that,
+            serializer,
+          );
+          sse_encode_u_32(length, serializer);
+          sse_encode_opt_box_autoadd_u_32(currentColor, serializer);
+          sse_encode_u_32(minPaths, serializer);
+          sse_encode_u_32(minPoints, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 2,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_prepared_svg,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRasterSvgRasterInputPrepareConstMeta,
+        argValues: [that, length, currentColor, minPaths, minPoints],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRasterSvgRasterInputPrepareConstMeta =>
+      const TaskConstMeta(
+        debugName: "SvgRasterInput_prepare",
+        argNames: ["that", "length", "currentColor", "minPaths", "minPoints"],
+      );
+
+  @override
+  void crateApiRasterSvgRasterJobCancel({required SvgRasterJob that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiRasterSvgRasterJobCancelConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRasterSvgRasterJobCancelConstMeta =>
+      const TaskConstMeta(debugName: "SvgRasterJob_cancel", argNames: ["that"]);
+
+  @override
+  SvgRasterPixels? crateApiRasterSvgRasterJobClaim({
+    required SvgRasterJob that,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 4)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiRasterSvgRasterJobClaimConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRasterSvgRasterJobClaimConstMeta =>
+      const TaskConstMeta(debugName: "SvgRasterJob_claim", argNames: ["that"]);
+
+  @override
+  void crateApiRasterSvgRasterJobPresented({required SvgRasterJob that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiRasterSvgRasterJobPresentedConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRasterSvgRasterJobPresentedConstMeta =>
+      const TaskConstMeta(
+        debugName: "SvgRasterJob_presented",
+        argNames: ["that"],
+      );
+
+  @override
+  Future<SvgRasterDelivery> crateApiRasterSvgRasterJobWait({
+    required SvgRasterJob that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 6,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_svg_raster_delivery,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRasterSvgRasterJobWaitConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRasterSvgRasterJobWaitConstMeta =>
+      const TaskConstMeta(debugName: "SvgRasterJob_wait", argNames: ["that"]);
+
+  @override
+  BigInt crateApiRasterSvgRasterPixelsAddress({required SvgRasterPixels that}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+            that,
+            serializer,
+          );
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 7)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_u_64,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiRasterSvgRasterPixelsAddressConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRasterSvgRasterPixelsAddressConstMeta =>
+      const TaskConstMeta(
+        debugName: "SvgRasterPixels_address",
+        argNames: ["that"],
+      );
+
+  @override
+  SvgRasterJob crateApiRasterSvgRasterSourceStart({
+    required SvgRasterSource that,
+    required SvgRasterMapping mapping,
+    required int surfaceBatch,
+    required int bandRows,
+    required bool pinRasterThread,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+            that,
+            serializer,
+          );
+          sse_encode_box_autoadd_svg_raster_mapping(mapping, serializer);
+          sse_encode_u_32(surfaceBatch, serializer);
+          sse_encode_u_32(bandRows, serializer);
+          sse_encode_bool(pinRasterThread, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 8)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRasterSvgRasterSourceStartConstMeta,
+        argValues: [that, mapping, surfaceBatch, bandRows, pinRasterThread],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRasterSvgRasterSourceStartConstMeta =>
+      const TaskConstMeta(
+        debugName: "SvgRasterSource_start",
+        argNames: [
+          "that",
+          "mapping",
+          "surfaceBatch",
+          "bandRows",
+          "pinRasterThread",
+        ],
+      );
+
+  @override
+  Future<SvgScene> crateApiRasterSvgRasterSourceVector({
+    required SvgRasterSource that,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+            that,
+            serializer,
+          );
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 9,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_svg_scene,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRasterSvgRasterSourceVectorConstMeta,
+        argValues: [that],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRasterSvgRasterSourceVectorConstMeta =>
+      const TaskConstMeta(
+        debugName: "SvgRasterSource_vector",
+        argNames: ["that"],
+      );
+
+  @override
+  Future<SvgRasterInput> crateApiRasterAllocateSvgRasterInput({
+    required int utf16Length,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_32(utf16Length, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 10,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData:
+              sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiRasterAllocateSvgRasterInputConstMeta,
+        argValues: [utf16Length],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRasterAllocateSvgRasterInputConstMeta =>
+      const TaskConstMeta(
+        debugName: "allocate_svg_raster_input",
+        argNames: ["utf16Length"],
+      );
+
+  @override
   String crateApiSimpleGreet({required String name}) {
     return handler.executeSync(
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(name, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 1)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 11)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -140,7 +566,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 2)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 12)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_unit,
@@ -163,7 +589,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(s, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 3)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 13)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_list_prim_u_8_strict,
@@ -180,10 +606,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "parse_color", argNames: ["s"]);
 
   @override
-  Future<SvgScene> crateApiSvgParseSvgAsyncWithMergePolicy({
+  SvgScene crateApiSvgParseSvg({required String data, int? currentColor}) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(data, serializer);
+          sse_encode_opt_box_autoadd_u_32(currentColor, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 14)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_svg_scene,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSvgParseSvgConstMeta,
+        argValues: [data, currentColor],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSvgParseSvgConstMeta => const TaskConstMeta(
+    debugName: "parse_svg(dart_style=parseSvg)",
+    argNames: ["data", "currentColor"],
+  );
+
+  @override
+  Future<SvgScene> crateApiSvgParseSvgAsync({
     required String data,
     int? currentColor,
-    bool allowPathMerge = false,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -191,11 +642,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(data, serializer);
           sse_encode_opt_box_autoadd_u_32(currentColor, serializer);
-          sse_encode_bool(allowPathMerge, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 4,
+            funcId: 15,
             port: port_,
           );
         },
@@ -203,51 +653,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeSuccessData: sse_decode_svg_scene,
           decodeErrorData: sse_decode_String,
         ),
-        constMeta: kCrateApiSvgParseSvgAsyncWithMergePolicyConstMeta,
-        argValues: [data, currentColor, allowPathMerge],
+        constMeta: kCrateApiSvgParseSvgAsyncConstMeta,
+        argValues: [data, currentColor],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiSvgParseSvgAsyncWithMergePolicyConstMeta =>
-      const TaskConstMeta(
-        debugName:
-            "parse_svg_async_with_merge_policy(dart_style=parseSvgAsync)",
-        argNames: ["data", "currentColor", "allowPathMerge"],
-      );
-
-  @override
-  SvgScene crateApiSvgParseSvgWithMergePolicy({
-    required String data,
-    int? currentColor,
-    bool allowPathMerge = false,
-  }) {
-    return handler.executeSync(
-      SyncTask(
-        callFfi: () {
-          final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_String(data, serializer);
-          sse_encode_opt_box_autoadd_u_32(currentColor, serializer);
-          sse_encode_bool(allowPathMerge, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 5)!;
-        },
-        codec: SseCodec(
-          decodeSuccessData: sse_decode_svg_scene,
-          decodeErrorData: sse_decode_String,
-        ),
-        constMeta: kCrateApiSvgParseSvgWithMergePolicyConstMeta,
-        argValues: [data, currentColor, allowPathMerge],
-        apiImpl: this,
-      ),
-    );
-  }
-
-  TaskConstMeta get kCrateApiSvgParseSvgWithMergePolicyConstMeta =>
-      const TaskConstMeta(
-        debugName: "parse_svg_with_merge_policy(dart_style=parseSvg)",
-        argNames: ["data", "currentColor", "allowPathMerge"],
-      );
+  TaskConstMeta get kCrateApiSvgParseSvgAsyncConstMeta => const TaskConstMeta(
+    debugName: "parse_svg_async(dart_style=parseSvgAsync)",
+    argNames: ["data", "currentColor"],
+  );
 
   @override
   Float32List? crateApiSvgParseTransform({required String s}) {
@@ -256,7 +672,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_String(s, serializer);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 6)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 16)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_opt_list_prim_f_32_strict,
@@ -272,6 +688,239 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiSvgParseTransformConstMeta =>
       const TaskConstMeta(debugName: "parse_transform", argNames: ["s"]);
 
+  @override
+  PreparedSvg crateApiSvgPrepareSvg({
+    required String data,
+    int? currentColor,
+    required int minPaths,
+    required int minPoints,
+  }) {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(data, serializer);
+          sse_encode_opt_box_autoadd_u_32(currentColor, serializer);
+          sse_encode_u_32(minPaths, serializer);
+          sse_encode_u_32(minPoints, serializer);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 17)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_prepared_svg,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSvgPrepareSvgConstMeta,
+        argValues: [data, currentColor, minPaths, minPoints],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSvgPrepareSvgConstMeta => const TaskConstMeta(
+    debugName: "prepare_svg(dart_style=prepareSvg)",
+    argNames: ["data", "currentColor", "minPaths", "minPoints"],
+  );
+
+  @override
+  Future<PreparedSvg> crateApiSvgPrepareSvgAsync({
+    required String data,
+    int? currentColor,
+    required int minPaths,
+    required int minPoints,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(data, serializer);
+          sse_encode_opt_box_autoadd_u_32(currentColor, serializer);
+          sse_encode_u_32(minPaths, serializer);
+          sse_encode_u_32(minPoints, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 18,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_prepared_svg,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSvgPrepareSvgAsyncConstMeta,
+        argValues: [data, currentColor, minPaths, minPoints],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSvgPrepareSvgAsyncConstMeta => const TaskConstMeta(
+    debugName: "prepare_svg_async(dart_style=prepareSvgAsync)",
+    argNames: ["data", "currentColor", "minPaths", "minPoints"],
+  );
+
+  @override
+  void crateApiRasterTrimSvgRasterMemory() {
+    return handler.executeSync(
+      SyncTask(
+        callFfi: () {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 19)!;
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: null,
+        ),
+        constMeta: kCrateApiRasterTrimSvgRasterMemoryConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiRasterTrimSvgRasterMemoryConstMeta =>
+      const TaskConstMeta(debugName: "trim_svg_raster_memory", argNames: []);
+
+  RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_SvgRasterInput => wire
+      .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput;
+
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_SvgRasterInput => wire
+      .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput;
+
+  RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_SvgRasterJob => wire
+      .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob;
+
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_SvgRasterJob => wire
+      .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob;
+
+  RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_SvgRasterPixels => wire
+      .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels;
+
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_SvgRasterPixels => wire
+      .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels;
+
+  RustArcIncrementStrongCountFnType
+  get rust_arc_increment_strong_count_SvgRasterSource => wire
+      .rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource;
+
+  RustArcDecrementStrongCountFnType
+  get rust_arc_decrement_strong_count_SvgRasterSource => wire
+      .rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource;
+
+  @protected
+  SvgRasterInput
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return SvgRasterInputImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  SvgRasterJob
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return SvgRasterJobImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  SvgRasterPixels
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return SvgRasterPixelsImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  SvgRasterSource
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return SvgRasterSourceImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  SvgRasterInput
+  dco_decode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return SvgRasterInputImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  SvgRasterJob
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return SvgRasterJobImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  SvgRasterPixels
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return SvgRasterPixelsImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  SvgRasterSource
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return SvgRasterSourceImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  SvgRasterInput
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return SvgRasterInputImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  SvgRasterJob
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return SvgRasterJobImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  SvgRasterPixels
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return SvgRasterPixelsImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
+  @protected
+  SvgRasterSource
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return SvgRasterSourceImpl.frbInternalDcoDecode(raw as List<dynamic>);
+  }
+
   @protected
   String dco_decode_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
@@ -282,6 +931,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   bool dco_decode_bool(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as bool;
+  }
+
+  @protected
+  SvgRasterPixels
+  dco_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+      raw,
+    );
+  }
+
+  @protected
+  SvgRasterSource
+  dco_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+      raw,
+    );
   }
 
   @protected
@@ -327,6 +998,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SvgRasterMapping dco_decode_box_autoadd_svg_raster_mapping(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_svg_raster_mapping(raw);
+  }
+
+  @protected
+  SvgScene dco_decode_box_autoadd_svg_scene(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_svg_scene(raw);
+  }
+
+  @protected
   SvgStrokeGeometry dco_decode_box_autoadd_svg_stroke_geometry(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_svg_stroke_geometry(raw);
@@ -346,6 +1029,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @protected
   double dco_decode_f_32(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as double;
+  }
+
+  @protected
+  double dco_decode_f_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as double;
   }
@@ -381,6 +1070,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<SvgEffects> dco_decode_list_svg_effects(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_svg_effects).toList();
+  }
+
+  @protected
   List<SvgGradientStop> dco_decode_list_svg_gradient_stop(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_svg_gradient_stop).toList();
@@ -396,6 +1091,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<SvgPath> dco_decode_list_svg_path(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_svg_path).toList();
+  }
+
+  @protected
+  SvgRasterPixels?
+  dco_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+            raw,
+          );
+  }
+
+  @protected
+  SvgRasterSource?
+  dco_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+            raw,
+          );
   }
 
   @protected
@@ -441,6 +1162,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SvgScene? dco_decode_opt_box_autoadd_svg_scene(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_svg_scene(raw);
+  }
+
+  @protected
   SvgStrokeGeometry? dco_decode_opt_box_autoadd_svg_stroke_geometry(
     dynamic raw,
   ) {
@@ -470,6 +1197,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_list_prim_u_8_strict(raw);
+  }
+
+  @protected
+  PreparedSvg dco_decode_prepared_svg(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return PreparedSvg(
+      width: dco_decode_f_32(arr[0]),
+      height: dco_decode_f_32(arr[1]),
+      pixelSnapRisk: dco_decode_bool(arr[2]),
+      scene: dco_decode_opt_box_autoadd_svg_scene(arr[3]),
+      source:
+          dco_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+            arr[4],
+          ),
+    );
   }
 
   @protected
@@ -529,11 +1274,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   SvgDisplayList dco_decode_svg_display_list(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 2)
-      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
     return SvgDisplayList(
       commands: dco_decode_list_svg_command(arr[0]),
       clips: dco_decode_list_svg_clip(arr[1]),
+      groupEffects: dco_decode_list_svg_effects(arr[2]),
     );
   }
 
@@ -666,6 +1412,47 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SvgRasterDelivery dco_decode_svg_raster_delivery(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 3)
+      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    return SvgRasterDelivery(
+      ready: dco_decode_bool(arr[0]),
+      posted: dco_decode_bool(arr[1]),
+      cacheHit: dco_decode_bool(arr[2]),
+    );
+  }
+
+  @protected
+  SvgRasterInputMemory dco_decode_svg_raster_input_memory(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return SvgRasterInputMemory(
+      address: dco_decode_u_64(arr[0]),
+      capacity: dco_decode_u_32(arr[1]),
+    );
+  }
+
+  @protected
+  SvgRasterMapping dco_decode_svg_raster_mapping(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return SvgRasterMapping(
+      width: dco_decode_u_32(arr[0]),
+      height: dco_decode_u_32(arr[1]),
+      scaleX: dco_decode_f_64(arr[2]),
+      scaleY: dco_decode_f_64(arr[3]),
+      translateX: dco_decode_f_64(arr[4]),
+      translateY: dco_decode_f_64(arr[5]),
+    );
+  }
+
+  @protected
   SvgScene dco_decode_svg_scene(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -714,6 +1501,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BigInt dco_decode_u_64(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeU64(raw);
+  }
+
+  @protected
   int dco_decode_u_8(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw as int;
@@ -723,6 +1516,156 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void dco_decode_unit(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return;
+  }
+
+  @protected
+  BigInt dco_decode_usize(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dcoDecodeU64(raw);
+  }
+
+  @protected
+  SvgRasterInput
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return SvgRasterInputImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  SvgRasterJob
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return SvgRasterJobImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  SvgRasterPixels
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return SvgRasterPixelsImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  SvgRasterSource
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return SvgRasterSourceImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  SvgRasterInput
+  sse_decode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return SvgRasterInputImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  SvgRasterJob
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return SvgRasterJobImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  SvgRasterPixels
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return SvgRasterPixelsImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  SvgRasterSource
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return SvgRasterSourceImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  SvgRasterInput
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return SvgRasterInputImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  SvgRasterJob
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return SvgRasterJobImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  SvgRasterPixels
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return SvgRasterPixelsImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
+  }
+
+  @protected
+  SvgRasterSource
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return SvgRasterSourceImpl.frbInternalSseDecode(
+      sse_decode_usize(deserializer),
+      sse_decode_i_32(deserializer),
+    );
   }
 
   @protected
@@ -736,6 +1679,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   bool sse_decode_bool(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint8() != 0;
+  }
+
+  @protected
+  SvgRasterPixels
+  sse_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+      deserializer,
+    ));
+  }
+
+  @protected
+  SvgRasterSource
+  sse_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+      deserializer,
+    ));
   }
 
   @protected
@@ -787,6 +1752,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SvgRasterMapping sse_decode_box_autoadd_svg_raster_mapping(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_svg_raster_mapping(deserializer));
+  }
+
+  @protected
+  SvgScene sse_decode_box_autoadd_svg_scene(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_svg_scene(deserializer));
+  }
+
+  @protected
   SvgStrokeGeometry sse_decode_box_autoadd_svg_stroke_geometry(
     SseDeserializer deserializer,
   ) {
@@ -812,6 +1791,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   double sse_decode_f_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getFloat32();
+  }
+
+  @protected
+  double sse_decode_f_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getFloat64();
   }
 
   @protected
@@ -859,6 +1844,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<SvgEffects> sse_decode_list_svg_effects(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <SvgEffects>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_svg_effects(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<SvgGradientStop> sse_decode_list_svg_gradient_stop(
     SseDeserializer deserializer,
   ) {
@@ -894,6 +1891,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       ans_.add(sse_decode_svg_path(deserializer));
     }
     return ans_;
+  }
+
+  @protected
+  SvgRasterPixels?
+  sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+        deserializer,
+      ));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  SvgRasterSource?
+  sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+        deserializer,
+      ));
+    } else {
+      return null;
+    }
   }
 
   @protected
@@ -984,6 +2013,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SvgScene? sse_decode_opt_box_autoadd_svg_scene(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_svg_scene(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   SvgStrokeGeometry? sse_decode_opt_box_autoadd_svg_stroke_geometry(
     SseDeserializer deserializer,
   ) {
@@ -1045,6 +2085,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  PreparedSvg sse_decode_prepared_svg(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_width = sse_decode_f_32(deserializer);
+    var var_height = sse_decode_f_32(deserializer);
+    var var_pixelSnapRisk = sse_decode_bool(deserializer);
+    var var_scene = sse_decode_opt_box_autoadd_svg_scene(deserializer);
+    var var_source =
+        sse_decode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+          deserializer,
+        );
+    return PreparedSvg(
+      width: var_width,
+      height: var_height,
+      pixelSnapRisk: var_pixelSnapRisk,
+      scene: var_scene,
+      source: var_source,
+    );
+  }
+
+  @protected
   SvgBlur sse_decode_svg_blur(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_stdDevX = sse_decode_f_32(deserializer);
@@ -1095,7 +2155,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_commands = sse_decode_list_svg_command(deserializer);
     var var_clips = sse_decode_list_svg_clip(deserializer);
-    return SvgDisplayList(commands: var_commands, clips: var_clips);
+    var var_groupEffects = sse_decode_list_svg_effects(deserializer);
+    return SvgDisplayList(
+      commands: var_commands,
+      clips: var_clips,
+      groupEffects: var_groupEffects,
+    );
   }
 
   @protected
@@ -1264,6 +2329,50 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  SvgRasterDelivery sse_decode_svg_raster_delivery(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_ready = sse_decode_bool(deserializer);
+    var var_posted = sse_decode_bool(deserializer);
+    var var_cacheHit = sse_decode_bool(deserializer);
+    return SvgRasterDelivery(
+      ready: var_ready,
+      posted: var_posted,
+      cacheHit: var_cacheHit,
+    );
+  }
+
+  @protected
+  SvgRasterInputMemory sse_decode_svg_raster_input_memory(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_address = sse_decode_u_64(deserializer);
+    var var_capacity = sse_decode_u_32(deserializer);
+    return SvgRasterInputMemory(address: var_address, capacity: var_capacity);
+  }
+
+  @protected
+  SvgRasterMapping sse_decode_svg_raster_mapping(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_width = sse_decode_u_32(deserializer);
+    var var_height = sse_decode_u_32(deserializer);
+    var var_scaleX = sse_decode_f_64(deserializer);
+    var var_scaleY = sse_decode_f_64(deserializer);
+    var var_translateX = sse_decode_f_64(deserializer);
+    var var_translateY = sse_decode_f_64(deserializer);
+    return SvgRasterMapping(
+      width: var_width,
+      height: var_height,
+      scaleX: var_scaleX,
+      scaleY: var_scaleY,
+      translateX: var_translateX,
+      translateY: var_translateY,
+    );
+  }
+
+  @protected
   SvgScene sse_decode_svg_scene(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_width = sse_decode_f_32(deserializer);
@@ -1320,6 +2429,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BigInt sse_decode_u_64(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getBigUint64();
+  }
+
+  @protected
   int sse_decode_u_8(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint8();
@@ -1328,6 +2443,168 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   void sse_decode_unit(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+  }
+
+  @protected
+  BigInt sse_decode_usize(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return deserializer.buffer.getBigUint64();
+  }
+
+  @protected
+  void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    SvgRasterInput self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as SvgRasterInputImpl).frbInternalSseEncode(move: true),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    SvgRasterJob self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as SvgRasterJobImpl).frbInternalSseEncode(move: true),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SvgRasterPixels self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as SvgRasterPixelsImpl).frbInternalSseEncode(move: true),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SvgRasterSource self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as SvgRasterSourceImpl).frbInternalSseEncode(move: true),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_Auto_RefMut_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    SvgRasterInput self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as SvgRasterInputImpl).frbInternalSseEncode(move: false),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    SvgRasterJob self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as SvgRasterJobImpl).frbInternalSseEncode(move: false),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SvgRasterPixels self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as SvgRasterPixelsImpl).frbInternalSseEncode(move: false),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SvgRasterSource self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as SvgRasterSourceImpl).frbInternalSseEncode(move: false),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterInput(
+    SvgRasterInput self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as SvgRasterInputImpl).frbInternalSseEncode(move: null),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterJob(
+    SvgRasterJob self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as SvgRasterJobImpl).frbInternalSseEncode(move: null),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SvgRasterPixels self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as SvgRasterPixelsImpl).frbInternalSseEncode(move: null),
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SvgRasterSource self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_usize(
+      (self as SvgRasterSourceImpl).frbInternalSseEncode(move: null),
+      serializer,
+    );
   }
 
   @protected
@@ -1340,6 +2617,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_bool(bool self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putUint8(self ? 1 : 0);
+  }
+
+  @protected
+  void
+  sse_encode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SvgRasterPixels self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+      self,
+      serializer,
+    );
+  }
+
+  @protected
+  void
+  sse_encode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SvgRasterSource self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+      self,
+      serializer,
+    );
   }
 
   @protected
@@ -1400,6 +2703,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_svg_raster_mapping(
+    SvgRasterMapping self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_svg_raster_mapping(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_svg_scene(
+    SvgScene self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_svg_scene(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_svg_stroke_geometry(
     SvgStrokeGeometry self,
     SseSerializer serializer,
@@ -1427,6 +2748,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_f_32(double self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putFloat32(self);
+  }
+
+  @protected
+  void sse_encode_f_64(double self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putFloat64(self);
   }
 
   @protected
@@ -1477,6 +2804,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_svg_effects(
+    List<SvgEffects> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_svg_effects(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_svg_gradient_stop(
     List<SvgGradientStop> self,
     SseSerializer serializer,
@@ -1506,6 +2845,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_svg_path(item, serializer);
+    }
+  }
+
+  @protected
+  void
+  sse_encode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+    SvgRasterPixels? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterPixels(
+        self,
+        serializer,
+      );
+    }
+  }
+
+  @protected
+  void
+  sse_encode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+    SvgRasterSource? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+        self,
+        serializer,
+      );
     }
   }
 
@@ -1601,6 +2974,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_svg_scene(
+    SvgScene? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_svg_scene(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_svg_stroke_geometry(
     SvgStrokeGeometry? self,
     SseSerializer serializer,
@@ -1663,6 +3049,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_prepared_svg(PreparedSvg self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_f_32(self.width, serializer);
+    sse_encode_f_32(self.height, serializer);
+    sse_encode_bool(self.pixelSnapRisk, serializer);
+    sse_encode_opt_box_autoadd_svg_scene(self.scene, serializer);
+    sse_encode_opt_box_autoadd_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSvgRasterSource(
+      self.source,
+      serializer,
+    );
+  }
+
+  @protected
   void sse_encode_svg_blur(SvgBlur self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_f_32(self.stdDevX, serializer);
@@ -1706,6 +3105,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_list_svg_command(self.commands, serializer);
     sse_encode_list_svg_clip(self.clips, serializer);
+    sse_encode_list_svg_effects(self.groupEffects, serializer);
   }
 
   @protected
@@ -1808,6 +3208,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_svg_raster_delivery(
+    SvgRasterDelivery self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.ready, serializer);
+    sse_encode_bool(self.posted, serializer);
+    sse_encode_bool(self.cacheHit, serializer);
+  }
+
+  @protected
+  void sse_encode_svg_raster_input_memory(
+    SvgRasterInputMemory self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_64(self.address, serializer);
+    sse_encode_u_32(self.capacity, serializer);
+  }
+
+  @protected
+  void sse_encode_svg_raster_mapping(
+    SvgRasterMapping self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_32(self.width, serializer);
+    sse_encode_u_32(self.height, serializer);
+    sse_encode_f_64(self.scaleX, serializer);
+    sse_encode_f_64(self.scaleY, serializer);
+    sse_encode_f_64(self.translateX, serializer);
+    sse_encode_f_64(self.translateY, serializer);
+  }
+
+  @protected
   void sse_encode_svg_scene(SvgScene self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_f_32(self.width, serializer);
@@ -1850,6 +3285,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_u_64(BigInt self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putBigUint64(self);
+  }
+
+  @protected
   void sse_encode_u_8(int self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putUint8(self);
@@ -1859,4 +3300,146 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   void sse_encode_unit(void self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
   }
+
+  @protected
+  void sse_encode_usize(BigInt self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    serializer.buffer.putBigUint64(self);
+  }
+}
+
+@sealed
+class SvgRasterInputImpl extends RustOpaque implements SvgRasterInput {
+  // Not to be used by end users
+  SvgRasterInputImpl.frbInternalDcoDecode(List<dynamic> wire)
+    : super.frbInternalDcoDecode(wire, _kStaticData);
+
+  // Not to be used by end users
+  SvgRasterInputImpl.frbInternalSseDecode(BigInt ptr, int externalSizeOnNative)
+    : super.frbInternalSseDecode(ptr, externalSizeOnNative, _kStaticData);
+
+  static final _kStaticData = RustArcStaticData(
+    rustArcIncrementStrongCount:
+        RustLib.instance.api.rust_arc_increment_strong_count_SvgRasterInput,
+    rustArcDecrementStrongCount:
+        RustLib.instance.api.rust_arc_decrement_strong_count_SvgRasterInput,
+    rustArcDecrementStrongCountPtr:
+        RustLib.instance.api.rust_arc_decrement_strong_count_SvgRasterInputPtr,
+  );
+
+  /// Borrows the writable memory until prepare or disposal. / 借用可写内存，直到准备完成或句柄释放。
+  SvgRasterInputMemory memory() =>
+      RustLib.instance.api.crateApiRasterSvgRasterInputMemory(that: this);
+
+  /// Consumes the staged UTF-8 content after the Dart writer has finished. / Dart 写完后取走暂存的 UTF-8 内容。
+  Future<PreparedSvg> prepare({
+    required int length,
+    int? currentColor,
+    required int minPaths,
+    required int minPoints,
+  }) => RustLib.instance.api.crateApiRasterSvgRasterInputPrepare(
+    that: this,
+    length: length,
+    currentColor: currentColor,
+    minPaths: minPaths,
+    minPoints: minPoints,
+  );
+}
+
+@sealed
+class SvgRasterJobImpl extends RustOpaque implements SvgRasterJob {
+  // Not to be used by end users
+  SvgRasterJobImpl.frbInternalDcoDecode(List<dynamic> wire)
+    : super.frbInternalDcoDecode(wire, _kStaticData);
+
+  // Not to be used by end users
+  SvgRasterJobImpl.frbInternalSseDecode(BigInt ptr, int externalSizeOnNative)
+    : super.frbInternalSseDecode(ptr, externalSizeOnNative, _kStaticData);
+
+  static final _kStaticData = RustArcStaticData(
+    rustArcIncrementStrongCount:
+        RustLib.instance.api.rust_arc_increment_strong_count_SvgRasterJob,
+    rustArcDecrementStrongCount:
+        RustLib.instance.api.rust_arc_decrement_strong_count_SvgRasterJob,
+    rustArcDecrementStrongCountPtr:
+        RustLib.instance.api.rust_arc_decrement_strong_count_SvgRasterJobPtr,
+  );
+
+  /// Cancels queued work and discards any pending result. / 取消排队作业并丢弃待领取结果。
+  void cancel() =>
+      RustLib.instance.api.crateApiRasterSvgRasterJobCancel(that: this);
+
+  /// Takes the ready pixel lease synchronously within its native lifetime. / 在原生租约有效期内同步领取已就绪的像素。
+  SvgRasterPixels? claim() =>
+      RustLib.instance.api.crateApiRasterSvgRasterJobClaim(that: this);
+
+  /// Releases the Android raster scheduling lease after presentation. / 呈现后归还 Android 光栅线程调度租约。
+  void presented() =>
+      RustLib.instance.api.crateApiRasterSvgRasterJobPresented(that: this);
+
+  /// Receives the result once. / 领取一次渲染结果。
+  Future<SvgRasterDelivery> wait() =>
+      RustLib.instance.api.crateApiRasterSvgRasterJobWait(that: this);
+}
+
+@sealed
+class SvgRasterPixelsImpl extends RustOpaque implements SvgRasterPixels {
+  // Not to be used by end users
+  SvgRasterPixelsImpl.frbInternalDcoDecode(List<dynamic> wire)
+    : super.frbInternalDcoDecode(wire, _kStaticData);
+
+  // Not to be used by end users
+  SvgRasterPixelsImpl.frbInternalSseDecode(BigInt ptr, int externalSizeOnNative)
+    : super.frbInternalSseDecode(ptr, externalSizeOnNative, _kStaticData);
+
+  static final _kStaticData = RustArcStaticData(
+    rustArcIncrementStrongCount:
+        RustLib.instance.api.rust_arc_increment_strong_count_SvgRasterPixels,
+    rustArcDecrementStrongCount:
+        RustLib.instance.api.rust_arc_decrement_strong_count_SvgRasterPixels,
+    rustArcDecrementStrongCountPtr:
+        RustLib.instance.api.rust_arc_decrement_strong_count_SvgRasterPixelsPtr,
+  );
+
+  /// Returns the byte address, valid until this lease is disposed. / 返回字节地址，有效期至租约释放。
+  BigInt address() =>
+      RustLib.instance.api.crateApiRasterSvgRasterPixelsAddress(that: this);
+}
+
+@sealed
+class SvgRasterSourceImpl extends RustOpaque implements SvgRasterSource {
+  // Not to be used by end users
+  SvgRasterSourceImpl.frbInternalDcoDecode(List<dynamic> wire)
+    : super.frbInternalDcoDecode(wire, _kStaticData);
+
+  // Not to be used by end users
+  SvgRasterSourceImpl.frbInternalSseDecode(BigInt ptr, int externalSizeOnNative)
+    : super.frbInternalSseDecode(ptr, externalSizeOnNative, _kStaticData);
+
+  static final _kStaticData = RustArcStaticData(
+    rustArcIncrementStrongCount:
+        RustLib.instance.api.rust_arc_increment_strong_count_SvgRasterSource,
+    rustArcDecrementStrongCount:
+        RustLib.instance.api.rust_arc_decrement_strong_count_SvgRasterSource,
+    rustArcDecrementStrongCountPtr:
+        RustLib.instance.api.rust_arc_decrement_strong_count_SvgRasterSourcePtr,
+  );
+
+  /// Queues the requested physical pixel dimensions for rendering. / 将指定物理像素尺寸提交预渲染队列。
+  SvgRasterJob start({
+    required SvgRasterMapping mapping,
+    required int surfaceBatch,
+    required int bandRows,
+    required bool pinRasterThread,
+  }) => RustLib.instance.api.crateApiRasterSvgRasterSourceStart(
+    that: this,
+    mapping: mapping,
+    surfaceBatch: surfaceBatch,
+    bandRows: bandRows,
+    pinRasterThread: pinRasterThread,
+  );
+
+  /// Converts the same tree to the vector fallback. / 将同一棵树转换为向量回退场景。
+  Future<SvgScene> vector() =>
+      RustLib.instance.api.crateApiRasterSvgRasterSourceVector(that: this);
 }

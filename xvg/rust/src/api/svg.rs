@@ -2,9 +2,9 @@
 //
 // SVG 解析核心：usvg → 扁平显示列表，交给 Dart 重放为 ui.Picture。
 
-use super::svg_gjk;
-use crate::path_merge::MergePaths;
 use usvg::tiny_skia_path::{Path, PathStroker, Point, Rect, Transform};
+
+use super::raster::{PreparedSvg, SvgRasterSource};
 
 /// A parsed SVG reduced to a flat list of paths with resolved paints.
 ///
@@ -45,6 +45,8 @@ pub struct SvgDisplayList {
     pub commands: Vec<SvgCommand>,
     /// 已转到场景坐标的裁剪区域，由裁剪命令按下标引用。
     pub clips: Vec<SvgClip>,
+    /// Effects applied to an entire composed group. / 作用于整组已合成内容的效果。
+    pub group_effects: Vec<SvgEffects>,
 }
 
 impl SvgDisplayList {
@@ -53,11 +55,12 @@ impl SvgDisplayList {
         Self {
             commands: Vec::new(),
             clips: Vec::new(),
+            group_effects: Vec::new(),
         }
     }
 }
 
-/// 静态显示列表命令：0 路径、1 图片、2 合成入层、3 出层、4 入裁剪、5 出裁剪。
+/// 静态显示列表命令：0 路径、1 图片、2 合成入层、3 出层、4 入裁剪、5 出裁剪、6 入效果、7 出效果。
 #[derive(Clone, PartialEq)]
 pub struct SvgCommand {
     /// 命令类型。
@@ -74,6 +77,10 @@ const PUSH_OPACITY: u8 = 2;
 const POP_OPACITY: u8 = 3;
 const PUSH_CLIP: u8 = 4;
 const POP_CLIP: u8 = 5;
+const PUSH_EFFECT: u8 = 6;
+const POP_EFFECT: u8 = 7;
+/// Highest representable alpha channel value. / Alpha 通道可表示的最大值。
+const OPAQUE_ALPHA: u32 = 255;
 
 /// 构造默认透明度为 1 的命令，索引沿用对应列表的下标。
 fn indexed_command(kind: u8, index: usize) -> SvgCommand {
@@ -125,7 +132,7 @@ fn children_blend(group: &usvg::Group, depth: usize) -> bool {
 fn finish_commands(commands: &mut Vec<SvgCommand>) {
     if !commands
         .iter()
-        .any(|c| matches!(c.kind, PUSH_OPACITY | PUSH_CLIP))
+        .any(|c| matches!(c.kind, PUSH_OPACITY | PUSH_CLIP | PUSH_EFFECT))
     {
         commands.clear();
     }
@@ -503,25 +510,132 @@ pub struct SvgGradient {
 /// `color` 属性级联解析，缺省时回退黑色），所以设置该参数时会在解析前给根
 /// `<svg>` 元素注入 `color="#RRGGBB"` 属性，借用 usvg 已有的级联机制解析；
 /// 若根节点已显式声明 `color`，则保留不覆盖。
-/// [allow_path_merge] 仅在当前渲染器已通过像素自检时开启合并。
 ///
 /// Example:
 /// ```dart
 /// final scene = parseSvg(data: '<svg .../>', currentColor: 0xFFFF7A00);
 /// ```
 #[flutter_rust_bridge::frb(sync, name = "parseSvg")]
-pub fn parse_svg_with_merge_policy(
+pub fn parse_svg(data: String, current_color: Option<u32>) -> Result<SvgScene, String> {
+    with_svg_tree(data, current_color, |tree, viewport, doc| {
+        try_scene_from_tree(
+            &tree,
+            viewport,
+            !tree.filters().is_empty() && has_only_css_filters(doc),
+        )
+    })
+}
+
+/// Prepares either a native raster source or a GPU scene. / 准备原生预渲染源或 GPU 场景。
+#[flutter_rust_bridge::frb(sync, name = "prepareSvg")]
+pub fn prepare_svg(
     data: String,
     current_color: Option<u32>,
-    #[frb(default = false)] allow_path_merge: bool,
-) -> Result<SvgScene, String> {
-    const MAX_INPUT_BYTES: usize = 32 * 1024 * 1024;
+    min_paths: u32,
+    min_points: u32,
+) -> Result<PreparedSvg, String> {
+    with_svg_tree(data, current_color, |tree, viewport, doc| {
+        let mut pixel_snap_risk = false;
+        let raster = cfg!(not(target_family = "wasm"))
+            && min_paths > 0
+            && min_points > 0
+            && reaches_raster_threshold(
+                tree.root(),
+                0,
+                &mut (0, 0),
+                (min_paths as usize, min_points as usize),
+            )
+            && !doc.descendants().any(|node| node.has_tag_name("image"))
+            && raster_supported(
+                tree.root(),
+                0,
+                &mut Default::default(),
+                &mut pixel_snap_risk,
+            );
+        let only_css_filters = !tree.filters().is_empty() && has_only_css_filters(doc);
+        let (scene, source) = if raster {
+            (
+                None,
+                Some(SvgRasterSource::new(tree, viewport, only_css_filters)),
+            )
+        } else {
+            (
+                Some(try_scene_from_tree(&tree, viewport, only_css_filters)?),
+                None,
+            )
+        };
+        Ok(PreparedSvg {
+            width: viewport.width(),
+            height: viewport.height(),
+            pixel_snap_risk,
+            scene,
+            source,
+        })
+    })
+}
+
+/// Prepares a static SVG on an FRB worker. / 在 FRB 工作线程准备静态 SVG。
+#[flutter_rust_bridge::frb(name = "prepareSvgAsync")]
+pub fn prepare_svg_async(
+    data: String,
+    current_color: Option<u32>,
+    min_paths: u32,
+    min_points: u32,
+) -> Result<PreparedSvg, String> {
+    prepare_svg(data, current_color, min_paths, min_points)
+}
+
+/// Encoded input limit shared by both string and staged parsing. / 字符串与暂存输入共用的编码大小上限。
+pub(crate) const MAX_INPUT_BYTES: usize = 32 << 20;
+/// Error reported when the static SVG input exceeds the limit. / 静态 SVG 输入超限时返回的错误。
+pub(crate) const INPUT_TOO_LARGE: &str = "SVG input exceeds the 32 MiB limit";
+
+/// Checks a lowered tree, including embedded resources, before rasterization. / 光栅化前检查展开后的树和内嵌资源。
+fn raster_supported(
+    group: &usvg::Group,
+    depth: usize,
+    visited: &mut std::collections::HashSet<*const usvg::Group>,
+    pixel_snap_risk: &mut bool,
+) -> bool {
+    if depth >= MAX_DEPTH {
+        return false;
+    }
+    if !visited.insert(group) {
+        return true;
+    }
+    *pixel_snap_risk |= group.clip_path().is_some() || group.mask().is_some();
+    group.children().iter().all(|node| {
+        let mut supported = match node {
+            usvg::Node::Image(_) | usvg::Node::Text(_) => false,
+            usvg::Node::Group(group) => {
+                raster_supported(group, depth + 1, visited, pixel_snap_risk)
+            }
+            usvg::Node::Path(_) => true,
+        };
+        node.subroots(|subroot| {
+            supported = supported && raster_supported(subroot, depth + 1, visited, pixel_snap_risk);
+        });
+        supported
+    })
+}
+
+/// Holds the existing parsing and stack guards around consumers of the tree. / 让树的消费者沿用现有的解析及栈保护。
+fn with_svg_tree<T: Send>(
+    data: String,
+    current_color: Option<u32>,
+    consume: impl FnOnce(usvg::Tree, usvg::Size, &usvg::roxmltree::Document<'_>) -> Result<T, String>
+        + Send,
+) -> Result<T, String> {
     if data.len() > MAX_INPUT_BYTES {
-        return Err("SVG input exceeds the 32 MiB limit".into());
+        return Err(INPUT_TOO_LARGE.into());
     }
     check_xml_depth(&data)?;
     let doc = parse_xml(&data)?;
     let _stylesheet_needs_stack = limit_source_depth(&doc)?;
+    let parse = || {
+        let (tree, viewport) = parse_svg_document(&data, &doc, current_color)?;
+        consume(tree, viewport, &doc)
+    };
     // Only checked non-gradient CSS targets need the native stack fallback.
     // Gradient-only CSS stays inline even when declaration scanning is uncertain.
     #[cfg(not(any(target_family = "wasm", target_os = "none", target_os = "uefi")))]
@@ -529,35 +643,19 @@ pub fn parse_svg_with_merge_policy(
         return std::thread::scope(|scope| {
             std::thread::Builder::new()
                 .stack_size(STYLESHEET_STACK_BYTES)
-                .spawn_scoped(scope, || {
-                    let scene = parse_svg_document(&data, &doc, current_color, allow_path_merge)?;
-                    limit_scene_reference_depth(&scene)?;
-                    Ok(scene)
-                })
+                .spawn_scoped(scope, parse)
                 .map_err(|e| format!("Cannot start SVG stylesheet worker: {e}"))?
                 .join()
                 .map_err(|_| "SVG stylesheet worker panicked".to_owned())?
         });
     }
-    // wasm 没有大栈 worker，仍须在 SSE 编码前检查 CSS 解析后的引用深度。
-    #[cfg(target_family = "wasm")]
-    if _stylesheet_needs_stack {
-        let scene = parse_svg_document(&data, &doc, current_color, allow_path_merge)?;
-        limit_scene_reference_depth(&scene)?;
-        return Ok(scene);
-    }
-    // wasm and targets without native threads retain direct execution.
-    parse_svg_document(&data, &doc, current_color, allow_path_merge)
+    parse()
 }
 
 /// 在 FRB worker 上解析 SVG，参数、返回值和错误语义与 `parseSvg` 相同。
 #[flutter_rust_bridge::frb(name = "parseSvgAsync")]
-pub fn parse_svg_async_with_merge_policy(
-    data: String,
-    current_color: Option<u32>,
-    #[frb(default = false)] allow_path_merge: bool,
-) -> Result<SvgScene, String> {
-    parse_svg_with_merge_policy(data, current_color, allow_path_merge)
+pub fn parse_svg_async(data: String, current_color: Option<u32>) -> Result<SvgScene, String> {
+    parse_svg(data, current_color)
 }
 
 // CSS references are resolved only by usvg. Check the resulting recursive
@@ -568,6 +666,13 @@ pub fn parse_svg_async_with_merge_policy(
 /// 检查场景递归画笔的深度，裁剪引用则在 usvg 解析前检查。
 fn limit_scene_reference_depth(scene: &SvgScene) -> Result<(), String> {
     let mut pending = vec![(scene.paths.as_slice(), 0usize)];
+    if let Some(list) = &scene.display_list {
+        for effect in &list.group_effects {
+            if let Some(mask) = &effect.mask {
+                pending.push((&mask.paths, 1));
+            }
+        }
+    }
     for image in &scene.images {
         if let Some(mask) = &image.mask {
             pending.push((&mask.paths, 1));
@@ -601,7 +706,7 @@ fn limit_scene_reference_depth(scene: &SvgScene) -> Result<(), String> {
 // weighted edges; the worker adds headroom, not a proof for every upstream
 // recursion. 32-bit 16 MiB and Android/iOS stacks remain unmeasured.
 #[cfg(not(any(target_family = "wasm", target_os = "none", target_os = "uefi")))]
-const STYLESHEET_STACK_BYTES: usize = if cfg!(target_pointer_width = "64") {
+pub(crate) const STYLESHEET_STACK_BYTES: usize = if cfg!(target_pointer_width = "64") {
     64 * 1024 * 1024
 } else {
     // Conserve the smaller virtual address space; not measured on 32-bit hosts.
@@ -614,8 +719,7 @@ fn parse_svg_document(
     data: &str,
     doc: &usvg::roxmltree::Document<'_>,
     current_color: Option<u32>,
-    allow_path_merge: bool,
-) -> Result<SvgScene, String> {
+) -> Result<(usvg::Tree, usvg::Size), String> {
     #[cfg(test)]
     USVG_ENTRIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let injected = current_color.and_then(|argb| current_color_insertion(data, doc, argb));
@@ -635,18 +739,17 @@ fn parse_svg_document(
             .flat_map(|node| node.children())
             .filter_map(|node| node.text())
             .any(|text| text.contains('['));
-    let tree = if needs_default_viewport && !observes_attributes {
-        parse_default_viewport(data, root.range().start, doc)?
+    let tree = if needs_default_viewport {
+        parse_default_viewport(data, root, doc, observes_attributes)?
     } else {
         usvg::Tree::from_xmltree(doc, usvg_options()).map_err(|e| e.to_string())?
     };
     let viewport = if observes_attributes {
-        usvg::Size::from_wh(DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT)
-            .expect("default SVG viewport is positive")
+        usvg_options().default_size
     } else {
         tree.size()
     };
-    try_scene_from_tree(&tree, viewport, allow_path_merge)
+    Ok((tree, viewport))
 }
 
 /// Default standalone object viewport in CSS pixels. / 独立 SVG 默认固有视口（CSS 像素）。
@@ -656,19 +759,137 @@ const DEFAULT_VIEWPORT_HEIGHT: f32 = 150.0;
 /// Gives percentage geometry its default browser viewport before usvg lowers it. / 在 usvg 转换前给百分比几何设定浏览器默认视口。
 fn parse_default_viewport(
     data: &str,
-    root_start: usize,
+    root: usvg::roxmltree::Node<'_, '_>,
     doc: &usvg::roxmltree::Document<'_>,
+    preserve_attribute_selectors: bool,
 ) -> Result<usvg::Tree, String> {
-    let Some(at) = svg_start_tag_insert(data, root_start) else {
+    let Some(at) = svg_start_tag_insert(data, root.range().start) else {
         return usvg::Tree::from_xmltree(doc, usvg_options()).map_err(|e| e.to_string());
     };
     let mut sized = data.to_owned();
-    sized.insert_str(
-        at,
-        &format!(" width=\"{DEFAULT_VIEWPORT_WIDTH}\" height=\"{DEFAULT_VIEWPORT_HEIGHT}\""),
-    );
+    if preserve_attribute_selectors {
+        add_unobserved_viewbox(&mut sized, data, doc, at);
+    } else {
+        sized.insert_str(
+            at,
+            &format!(" width=\"{DEFAULT_VIEWPORT_WIDTH}\" height=\"{DEFAULT_VIEWPORT_HEIGHT}\""),
+        );
+    }
     let doc = parse_xml(&sized)?;
     usvg::Tree::from_xmltree(&doc, usvg_options()).map_err(|e| e.to_string())
+}
+
+/// Installs a viewBox while keeping CSS attribute selectors bound to the source XML. / 添加视口，同时让 CSS 属性选择器匹配原始 XML。
+fn add_unobserved_viewbox(
+    sized: &mut String,
+    data: &str,
+    doc: &usvg::roxmltree::Document<'_>,
+    at: usize,
+) {
+    let alias = fresh_viewbox_alias(data);
+    let mut edits = Vec::new();
+    // simplecss queries local attribute names; keep every original value under an
+    // unused alias before adding the root's synthetic viewBox.
+    // simplecss 按属性本地名匹配；先用未使用的别名保留原值，再添加合成视口。
+    for node in doc.descendants().filter(|node| node.has_tag_name("style")) {
+        for child in node.children().filter(|node| node.is_text()) {
+            let text = child.text().unwrap_or_default();
+            if let Some(css) = shadow_viewbox_selectors(text, &alias) {
+                let cdata = css.replace("]]>", "]]]]><![CDATA[>");
+                edits.push((child.range(), format!("<![CDATA[{cdata}]]>")));
+            }
+        }
+    }
+    if !edits.is_empty() {
+        for node in doc.descendants().filter(|node| node.is_element()) {
+            if let Some(source) = node.attribute("viewBox") {
+                if let Some(insert) = svg_start_tag_insert(data, node.range().start) {
+                    let value = source
+                        .replace('&', "&amp;")
+                        .replace('"', "&quot;")
+                        .replace('<', "&lt;");
+                    edits.push((insert..insert, format!(" {alias}=\"{value}\"")));
+                }
+            }
+        }
+    }
+    edits.push((
+        at..at,
+        format!(" viewBox=\"0 0 {DEFAULT_VIEWPORT_WIDTH} {DEFAULT_VIEWPORT_HEIGHT}\""),
+    ));
+    edits.sort_unstable_by(|a, b| b.0.start.cmp(&a.0.start));
+    for (range, value) in edits {
+        sized.replace_range(range, &value);
+    }
+}
+
+/// Finds an unused selector alias in one pass over the source. / 一次扫描源码，找出未被使用的选择器别名。
+fn fresh_viewbox_alias(data: &str) -> String {
+    const PREFIX: &str = "data-xvg-source-viewbox-";
+    let used: std::collections::HashSet<usize> = data
+        .match_indices(PREFIX)
+        .filter_map(|(index, _)| {
+            let suffix = &data[index + PREFIX.len()..];
+            let end = suffix
+                .find(|character: char| !character.is_ascii_digit())
+                .unwrap_or(suffix.len());
+            suffix[..end].parse().ok()
+        })
+        .collect();
+    let id = (0..=used.len())
+        .find(|candidate| !used.contains(candidate))
+        .expect("among n+1 candidates at least one is unused");
+    format!("{PREFIX}{id}")
+}
+
+/// Rewrites an unqualified viewBox attribute selector, skipping quoted text and comments. / 跳过引号及注释，重写无前缀 viewBox 属性选择器。
+fn shadow_viewbox_selectors(css: &str, alias: &str) -> Option<String> {
+    const ATTRIBUTE: &str = "viewBox";
+    let bytes = css.as_bytes();
+    let mut i = 0;
+    let mut copied = 0;
+    let mut quote = None;
+    let mut output = String::new();
+    while i < bytes.len() {
+        if let Some(q) = quote {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == q {
+                quote = None;
+            }
+        } else if matches!(bytes[i], b'\'' | b'"') {
+            quote = Some(bytes[i]);
+        } else if bytes[i..].starts_with(b"/*") {
+            i = css[i + 2..]
+                .find("*/")
+                .map_or(bytes.len(), |end| i + end + 4);
+            continue;
+        } else if bytes[i] == b'[' {
+            let mut start = i + 1;
+            while bytes.get(start).is_some_and(u8::is_ascii_whitespace) {
+                start += 1;
+            }
+            if bytes[start..].starts_with(ATTRIBUTE.as_bytes()) {
+                let end = start + ATTRIBUTE.len();
+                if bytes
+                    .get(end)
+                    .is_some_and(|byte| byte.is_ascii_whitespace() || b"]=~|^$*/".contains(byte))
+                {
+                    output.push_str(&css[copied..start]);
+                    output.push_str(alias);
+                    copied = end;
+                }
+            }
+        }
+        i += 1;
+    }
+    if copied == 0 {
+        return None;
+    }
+    output.push_str(&css[copied..]);
+    Some(output)
 }
 
 // Bound recursion BEFORE usvg constructs its recursive tree (including Drop).
@@ -1774,6 +1995,8 @@ fn usvg_options() -> &'static usvg::Options<'static> {
     OPTIONS.get_or_init(|| usvg::Options {
         // Standalone SVG images use the browser's 16px initial font size. / SVG 图片的初始字号按浏览器取 16px。
         font_size: 16.0,
+        default_size: usvg::Size::from_wh(DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT)
+            .expect("default SVG viewport is positive"),
         // Keep embedded data URIs; reject paths before any filesystem/UNC access.
         // 保留内嵌 data URI；拒绝所有路径，避免文件系统读取或 UNC 网络访问。
         image_href_resolver: usvg::ImageHrefResolver {
@@ -1808,47 +2031,36 @@ fn usvg_options() -> &'static usvg::Options<'static> {
 
 /// Flattens an already-parsed usvg tree into the wire [SvgScene].
 ///
-/// Split out of [parse_svg_with_merge_policy] so the benchmark harness can time this conversion
+/// Split out of [parse_svg] so the benchmark harness can time this conversion
 /// on its own, separately from usvg's XML parse — the two have very different
 /// cost profiles and only this half is ours to optimize.
 ///
 /// 把已解析的 usvg 树展平为跨 FFI 的 [SvgScene]。
 ///
-/// 从 [parse_svg_with_merge_policy] 拆出来，便于基准 harness 单独给这段转换计时，与 usvg 的 XML
+/// 从 [parse_svg] 拆出来，便于基准 harness 单独给这段转换计时，与 usvg 的 XML
 /// 解析分开——两者成本画像差别很大，而只有这一半是我们能优化的。
 #[flutter_rust_bridge::frb(ignore)]
 #[cfg(test)]
 pub(crate) fn scene_from_tree(tree: &usvg::Tree) -> SvgScene {
-    try_scene_from_tree(tree, tree.size(), true)
+    try_scene_from_tree(tree, tree.size(), false)
         .expect("benchmark fixture exceeds SVG complexity budget")
 }
 
 /// Collects the display list and its paint bounds. / 收集显示列表及其绘制边界。
-fn try_scene_from_tree(
+pub(crate) fn try_scene_from_tree(
     tree: &usvg::Tree,
     viewport: usvg::Size,
-    allow_path_merge: bool,
-) -> Result<SvgScene, String> {
-    if allow_path_merge && qualifies_for_merge(tree.root(), 0, &mut (0, 0)) {
-        if let Some(merge) = SceneMerge::for_tree(tree, viewport) {
-            return collect_scene(tree, viewport, merge);
-        }
-    }
-    collect_scene(tree, viewport, ())
-}
-
-/// Flattens the tree with an optional draw run. / 展平 SVG 树，并按需合并连续绘制。
-fn collect_scene(
-    tree: &usvg::Tree,
-    viewport: usvg::Size,
-    mut merge: impl MergePaths,
+    only_css_filters: bool,
 ) -> Result<SvgScene, String> {
     let mut paths = Vec::new();
     let mut images = Vec::new();
     let mut display_list = SvgDisplayList::empty();
     let mut image_budget = MAX_IMAGE_BYTES;
     let mut expansion_budget = ExpansionBudget::default();
-    let mut bounds = SceneBounds::default();
+    let mut bounds = SceneBounds {
+        only_css_filters,
+        ..SceneBounds::default()
+    };
     collect(
         tree.root(),
         &Inherited::default(),
@@ -1859,7 +2071,6 @@ fn collect_scene(
         &mut image_budget,
         &mut expansion_budget,
         &mut bounds,
-        &mut merge,
     )?;
     finish_commands(&mut display_list.commands);
     // An SVG image has its own backdrop, even when the Picture is drawn over other content.
@@ -1880,86 +2091,30 @@ fn collect_scene(
     } else {
         bounds.finish(tree.root())
     };
-    Ok(SvgScene {
+    let scene = SvgScene {
         width: viewport.width(),
         height: viewport.height(),
         paths,
         display_list: (!display_list.commands.is_empty()).then_some(display_list),
         images,
         content_bounds,
-    })
+    };
+    limit_scene_reference_depth(&scene)?;
+    Ok(scene)
 }
 
 /// Tracks paint that may extend past usvg's SVG layer bounds. / 跟踪可能超出 usvg 图层边界的绘制。
 #[flutter_rust_bridge::frb(ignore)]
 #[derive(Default)]
 struct SceneBounds {
+    /// Whether all resolved filters come from CSS functions. / 已解析滤镜是否全来自 CSS 函数。
+    only_css_filters: bool,
     /// Bound of an active replay clip, if available. / 当前回放裁剪的可用边界。
     clip: Option<Rect>,
     /// Additional coverage required by the Flutter replay. / Flutter 回放需要额外覆盖的区域。
     extra: Option<Rect>,
     /// Whether any bounds could not be represented. / 是否存在无法表示的边界。
     unknown: bool,
-}
-
-/// Holds the spatial index and limits for an eligible scene. / 保存达标场景的空间索引和合并限制。
-#[flutter_rust_bridge::frb(ignore)]
-struct SceneMerge {
-    /// Limits shared by every run in the scene. / 场景内所有合并段共用的限制。
-    limits: MergeRunLimits,
-    /// Shared index reset at every group boundary. / 共享空间索引，每个分组边界重置。
-    run: DrawRun,
-}
-
-/// Merge limits in Picture coordinates. / Picture 坐标中的合并限制。
-#[derive(Clone, Copy)]
-struct MergeRunLimits {
-    /// Picture-space gap equivalent to two pixels at a 512px long side. / 长边为 512 物理像素时两像素对应的 Picture 间隙。
-    gap: f64,
-    /// Picture-space edge limit for preserving the tiny rectangle fast path. / 保留微型矩形快路径的 Picture 空间边长上限。
-    small_rect_edge: f32,
-    /// Viewport long edge used to scale the spatial index. / 用于缩放空间索引的视口长边。
-    viewport_edge: f64,
-    /// 固有视口，用于保留视口外描边的独立裁剪。
-    viewport: MergeBox,
-}
-
-impl SceneMerge {
-    /// Applies the original drawable-geometry threshold after the raw gate. / 通过原始计数门槛后，沿用基于可绘制几何的合并门槛。
-    fn for_tree(tree: &usvg::Tree, viewport: usvg::Size) -> Option<Self> {
-        reaches_drawable_threshold(tree.root(), 0, &mut (0, 0)).then(|| Self::new(viewport))
-    }
-
-    /// Scales normalized limits to Picture coordinates. / 将归一化限制换算成 Picture 坐标。
-    fn new(size: usvg::Size) -> Self {
-        let edge = f64::from(size.width().max(size.height()));
-        Self {
-            limits: MergeRunLimits {
-                gap: edge * (2.0 / 512.0),
-                small_rect_edge: (edge * (MERGE_SMALL_RECT_EDGE / MERGE_REFERENCE_EDGE)) as f32,
-                viewport_edge: edge,
-                viewport: MergeBox {
-                    min: MergePoint { x: 0.0, y: 0.0 },
-                    max: MergePoint {
-                        x: f64::from(size.width()),
-                        y: f64::from(size.height()),
-                    },
-                },
-            },
-            run: DrawRun::default(),
-        }
-    }
-}
-
-#[flutter_rust_bridge::frb(ignore)]
-impl MergePaths for SceneMerge {
-    fn end_run(&mut self) {
-        self.run.reset();
-    }
-
-    fn append(&mut self, out: &mut [SvgPath], path: &mut SvgPath) -> bool {
-        self.run.append(out, path, self.limits)
-    }
 }
 
 impl SceneBounds {
@@ -2211,7 +2366,6 @@ fn collect(
     image_budget: &mut usize,
     expansion_budget: &mut ExpansionBudget,
     bounds: &mut SceneBounds,
-    merge: &mut impl MergePaths,
 ) -> Result<(), String> {
     if depth >= MAX_DEPTH {
         return Ok(());
@@ -2249,10 +2403,37 @@ fn collect(
     }
     let layer_start = display_list.commands.len();
     let blend = blend_index(group.blend_mode());
-    let needs_layer = opacity != 1.0
-        || blend != 0
-        || group.isolate()
-        || (clip_start != clip_end && children_blend(group, depth));
+    let has_clip = clip_start != clip_end;
+    let blur = gaussian_blur_of(group, bounds.only_css_filters);
+    let has_local_blur = blur.is_some();
+    let blend_children = (has_clip || group.mask().is_some() || !group.filters().is_empty())
+        && children_blend(group, depth);
+    let layer = opacity != 1.0 || blend != 0 || group.isolate();
+    let mut local_ctx = extend_inherited(ctx, group, blur, expansion_budget)?;
+    let blur_for_bounds = if group.filters().is_empty() {
+        None
+    } else {
+        local_ctx.as_ref().unwrap_or(ctx).blur.clone()
+    };
+    let mut effect = None;
+    if blend_children {
+        if let Some(local) = &mut local_ctx {
+            let mask = group.mask().and_then(|_| local.mask.take());
+            let blur = if has_local_blur {
+                local.blur.take()
+            } else {
+                None
+            };
+            if mask.is_some() {
+                local.mask = ctx.mask.clone();
+            }
+            if blur.is_some() {
+                local.blur = ctx.blur.clone();
+            }
+            effect = SvgEffects::some_if_present(None, None, mask, blur);
+        }
+    }
+    let needs_layer = layer || (blend_children && effect.is_none());
     if needs_layer {
         display_list.commands.push(SvgCommand {
             kind: PUSH_OPACITY,
@@ -2260,22 +2441,35 @@ fn collect(
             opacity,
         });
     }
-    let local_ctx = extend_inherited(ctx, group, expansion_budget)?;
+    if let Some(mask) = effect.as_ref().and_then(|effect| effect.mask.as_ref()) {
+        expansion_budget.charge_subtree(&mask.paths, &mask.commands)?;
+    }
+    let effect_index = effect.map(|effect| {
+        let index = display_list.group_effects.len();
+        display_list.group_effects.push(effect);
+        display_list
+            .commands
+            .push(indexed_command(PUSH_EFFECT, index));
+        index
+    });
     let ctx = local_ctx.as_ref().unwrap_or(ctx);
     if !group.filters().is_empty() && group.has_children() {
         // Unsupported filters replay their unfiltered geometry; a supported blur is bounded by its region.
         // 未处理的滤镜回放原始几何，已支持的模糊由滤镜区域限制。
         let paint = group
             .abs_stroke_bounding_box()
-            .and_then(|bbox| flutter_blur_bounds(bbox, ctx.blur.as_ref()));
-        if paint.is_some() || ctx.blur.as_ref().is_none_or(|blur| blur.region.is_none()) {
+            .and_then(|bbox| flutter_blur_bounds(bbox, blur_for_bounds.as_ref()));
+        if paint.is_some()
+            || blur_for_bounds
+                .as_ref()
+                .is_none_or(|blur| blur.region.is_none())
+        {
             bounds.include(paint);
         }
     }
     for node in group.children() {
         match node {
             usvg::Node::Group(g) => {
-                merge.end_run();
                 collect(
                     g,
                     ctx,
@@ -2286,21 +2480,24 @@ fn collect(
                     image_budget,
                     expansion_budget,
                     bounds,
-                    merge,
                 )?;
-                merge.end_run();
             }
-            usvg::Node::Path(path) => collect_draw_path(
-                path,
-                transform,
-                ctx,
-                out,
-                &mut display_list.commands,
-                expansion_budget,
-                merge,
-            )?,
+            usvg::Node::Path(path) => {
+                let count = out.len();
+                collect_draw_path(
+                    path,
+                    transform,
+                    ctx,
+                    out,
+                    &mut display_list.commands,
+                    expansion_budget,
+                )?;
+                if out.len() != count {
+                    include_dash_caps(path, transform, ctx.blur.as_ref(), bounds);
+                }
+            }
+
             usvg::Node::Image(img) => {
-                merge.end_run();
                 if let Some(si) = convert_image(
                     img,
                     &group.abs_transform(),
@@ -2325,13 +2522,46 @@ fn collect(
             // usvg 展平字形所需的 `text` feature 已关闭，这里没有字形几何可
             // 收集。不 panic、不报错——对应形状只是不出现在显示列表里。动画
             // 路径的 `<text>` 支持（基于 Flutter `TextPainter`）不受影响。
-            usvg::Node::Text(_) => merge.end_run(),
+            usvg::Node::Text(_) => {}
+        }
+    }
+    if let Some(index) = effect_index {
+        if display_list
+            .commands
+            .last()
+            .is_some_and(|c| c.kind == PUSH_EFFECT && c.index == index as u32)
+        {
+            display_list.commands.pop();
+            display_list.group_effects.pop();
+        } else {
+            display_list
+                .commands
+                .push(indexed_command(POP_EFFECT, index));
         }
     }
     if needs_layer {
         close_opacity_layer(&mut display_list.commands, layer_start);
+    } else if has_clip
+        && effect_index.is_none()
+        && multiple_paints(&display_list.commands[layer_start..], out)
+    {
+        // The legacy flat replay puts images before paths; keep that order inside
+        // a newly composited direct group so only edge coverage changes.
+        // 旧扁平回放先绘制图片；新合成的直接子组保留顺序，只改变边缘覆盖率。
+        let paints = &mut display_list.commands[layer_start..];
+        if paints.iter().any(|command| command.kind == DRAW_IMAGE)
+            && paints
+                .iter()
+                .all(|command| matches!(command.kind, DRAW_PATH | DRAW_IMAGE))
+        {
+            paints.sort_by_key(|command| command.kind != DRAW_IMAGE);
+        }
+        display_list
+            .commands
+            .insert(layer_start, indexed_command(PUSH_OPACITY, 0));
+        display_list.commands.push(indexed_command(POP_OPACITY, 0));
     }
-    if clip_start != clip_end {
+    if has_clip {
         if display_list.commands.len() == layer_start {
             display_list.commands.truncate(clip_command_start);
             display_list.clips.truncate(clip_start);
@@ -2346,6 +2576,70 @@ fn collect(
     Ok(())
 }
 
+/// Tests whether more than one effective paint reaches a clip. / 判断是否有多笔有效绘制触及裁剪。
+fn multiple_paints(commands: &[SvgCommand], paths: &[SvgPath]) -> bool {
+    let mut depth = 0;
+    let mut painted = false;
+    for command in commands {
+        match command.kind {
+            POP_EFFECT | POP_OPACITY => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            match command.kind {
+                DRAW_PATH | DRAW_IMAGE | PUSH_EFFECT | PUSH_OPACITY => {
+                    if painted {
+                        return true;
+                    }
+                    painted = true;
+                    if command.kind == DRAW_PATH {
+                        let path = &paths[command.index as usize];
+                        if path.has_fill && path.has_stroke {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        match command.kind {
+            PUSH_EFFECT | PUSH_OPACITY => depth += 1,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Bounds independent square dash caps using the transformed control geometry. / 用变换后的控制几何给独立方形虚线端帽定界。
+fn include_dash_caps(
+    path: &usvg::Path,
+    transform: Transform,
+    blur: Option<&SvgBlur>,
+    bounds: &mut SceneBounds,
+) {
+    let Some(stroke) = path
+        .stroke()
+        .filter(|stroke| stroke.dasharray().is_some() && stroke.linecap() == usvg::LineCap::Square)
+    else {
+        return;
+    };
+    let radius = stroke.width().get() * std::f32::consts::FRAC_1_SQRT_2;
+    let x = radius * transform.sx.hypot(transform.kx);
+    let y = radius * transform.ky.hypot(transform.sy);
+    bounds.include(
+        path.abs_bounding_box()
+            .and_then(|rect| {
+                Rect::from_ltrb(
+                    rect.left() - x,
+                    rect.top() - y,
+                    rect.right() + x,
+                    rect.bottom() + y,
+                )
+            })
+            .and_then(|rect| flutter_blur_bounds(rect, blur)),
+    );
+}
+
 /// Keeps temporary draw-path buffers in the leaf stack frame. / 将绘制路径的临时缓冲区留在叶子调用的栈帧内。
 #[inline(never)]
 fn collect_draw_path(
@@ -2355,7 +2649,6 @@ fn collect_draw_path(
     out: &mut Vec<SvgPath>,
     commands: &mut Vec<SvgCommand>,
     expansion_budget: &mut ExpansionBudget,
-    merge: &mut impl MergePaths,
 ) -> Result<(), String> {
     if let Some(mut sp) = convert_path(path, transform) {
         if path
@@ -2389,477 +2682,62 @@ fn collect_draw_path(
             ctx.mask.clone(),
             ctx.blur.clone(),
         );
-        if merge.append(out, &mut sp) {
-            return Ok(());
-        }
         commands.push(indexed_command(DRAW_PATH, out.len()));
         out.push(sp);
     }
     Ok(())
 }
 
-/// Long-edge reference for preserving the rectangle fast path. / 保留矩形快路径时使用的参照长边。
-const MERGE_REFERENCE_EDGE: f64 = 1024.0;
-/// Preserve filled rectangles up to eight pixels on the reference long edge. / 保留参照长边下最长边不超过八像素的填充矩形。
-const MERGE_SMALL_RECT_EDGE: f64 = 8.0;
-/// Maximum number of original draws in a compound path. / 一条合并路径可包含的原始绘制数上限。
-const MERGE_MAX_PATHS: usize = 1024;
-/// Path threshold shared with Dart's xvgRasterMinPaths in lib/src/xvg_raster_cache.dart. / 与 lib/src/xvg_raster_cache.dart 的 xvgRasterMinPaths 共用的路径门槛。
-const MERGE_MIN_PATHS: usize = 100;
-/// Point threshold shared with Dart's xvgRasterMinPoints in lib/src/xvg_raster_cache.dart. / 与 lib/src/xvg_raster_cache.dart 的 xvgRasterMinPoints 共用的点数门槛。
-const MERGE_MIN_POINTS: usize = 15_000;
-
 /// Counts visible paths and their raw points, stopping at either threshold. / 统计可见路径及其原始点数，达到任一门槛即停止。
-fn qualifies_for_merge(group: &usvg::Group, depth: usize, counts: &mut (usize, usize)) -> bool {
-    if depth >= MAX_DEPTH || group.opacity().get() == 0.0 {
-        return false;
-    }
-    group.children().iter().any(|node| match node {
-        usvg::Node::Group(child) => qualifies_for_merge(child, depth + 1, counts),
-        usvg::Node::Path(path) if path.is_visible() => {
-            counts.0 += 1;
-            counts.1 += path.data().points().len();
-            counts.0 >= MERGE_MIN_PATHS || counts.1 >= MERGE_MIN_POINTS
-        }
-        _ => false,
-    })
-}
-
-/// Counts drawable wire geometry for candidate scenes, preserving their original merge eligibility. / 对候选场景统计可绘制的跨 FFI 几何，沿用原有合并条件。
-fn reaches_drawable_threshold(
+fn reaches_raster_threshold(
     group: &usvg::Group,
     depth: usize,
     counts: &mut (usize, usize),
+    threshold: (usize, usize),
 ) -> bool {
     if depth >= MAX_DEPTH || group.opacity().get() == 0.0 {
         return false;
     }
-    let transform = group.abs_transform();
     group.children().iter().any(|node| match node {
-        usvg::Node::Group(child) => reaches_drawable_threshold(child, depth + 1, counts),
-        usvg::Node::Path(path) => {
-            let Some(geometry) = prepare_path_geometry(path, transform) else {
-                return false;
-            };
-            let primary = geometry.primary(path);
-            if !mapped_points_are_finite(primary, &geometry.transform)
-                || geometry.fill.is_some()
-                    && geometry
-                        .expanded
-                        .as_ref()
-                        .is_some_and(|path| !mapped_points_are_finite(path, &geometry.transform))
-            {
-                return false;
-            }
+        usvg::Node::Group(child) => reaches_raster_threshold(child, depth + 1, counts, threshold),
+        usvg::Node::Path(path) if path.is_visible() => {
             counts.0 += 1;
-            counts.1 += primary.points().len();
-            counts.0 >= MERGE_MIN_PATHS || counts.1 >= MERGE_MIN_POINTS
+            counts.1 = counts.1.saturating_add(raster_path_points(path));
+            counts.0 >= threshold.0 || counts.1 >= threshold.1
         }
         _ => false,
     })
 }
 
-/// Number of index cells per viewport long edge on each axis. / 每轴上一个视口长边对应的索引单元数。
-const MERGE_CELLS_PER_EDGE: usize = 4;
-/// Grid width with outer cells extending beyond the indexed region. / 网格宽度，最外侧单元向索引区域外延伸。
-const MERGE_GRID_EDGE: usize = MERGE_CELLS_PER_EDGE * 2 + 1;
-
-type MergePoint = svg_gjk::Point;
-
-/// Padded paint bounds in Picture coordinates. / 含余量的 Picture 坐标绘制边界。
-#[derive(Clone, Copy)]
-struct MergeBox {
-    /// Top left corner. / 左上角。
-    min: MergePoint,
-    /// Bottom right corner. / 右下角。
-    max: MergePoint,
-}
-
-impl MergeBox {
-    /// Encloses both boxes. / 包住两个边界。
-    fn union(self, other: Self) -> Self {
-        Self {
-            min: MergePoint {
-                x: self.min.x.min(other.min.x),
-                y: self.min.y.min(other.min.y),
-            },
-            max: MergePoint {
-                x: self.max.x.max(other.max.x),
-                y: self.max.y.max(other.max.y),
-            },
-        }
+/// Estimates dashed output from the control polygon and the repeating pattern. / 由控制多边形长度和虚线周期估算展开点数。
+fn raster_path_points(path: &usvg::Path) -> usize {
+    let points = path.data().points();
+    let Some(dashes) = path.stroke().and_then(|stroke| stroke.dasharray()) else {
+        return points.len();
+    };
+    let period = dashes.iter().map(|&dash| f64::from(dash)).sum::<f64>();
+    if period <= 0.0 || !period.is_finite() {
+        return points.len();
     }
-
-    /// Checks inclusive overlap so touching always blocks a merge. / 含边检查重叠，所以相切也阻止合并。
-    fn overlaps(self, other: Self) -> bool {
-        self.min.x <= other.max.x
-            && other.min.x <= self.max.x
-            && self.min.y <= other.max.y
-            && other.min.y <= self.max.y
-    }
-}
-
-/// Tracks one original path inside the current compound draw. / 跟踪当前合并绘制中的一条原始路径。
-struct MergeShape {
-    /// Paint bounds expanded for joins, caps and antialiasing. / 为描边连接、端点和抗锯齿外扩的绘制边界。
-    bbox: MergeBox,
-    /// Square dilation radius used by the GJK support function. / GJK 支撑函数采用的正方形外扩半径。
-    radius: f64,
-    /// Main point range in the compound path. / 在合并主路径中的点范围。
-    points: std::ops::Range<usize>,
-    /// Separate stroke point range, empty for shared geometry. / 单独描边的点范围，共用几何时为空。
-    stroke_points: std::ops::Range<usize>,
-    /// Lazily computed hull, needed only when padded boxes overlap. / 仅外扩边界相交时才构建的凸包。
-    hull: Vec<MergePoint>,
-}
-
-impl MergeShape {
-    /// Bounds all endpoints and controls before allocating a convex hull. / 分配凸包前先框住全部端点和控制点。
-    fn new(path: &SvgPath, limits: MergeRunLimits) -> Option<Self> {
-        let points = 0..path.points.len();
-        let stroke_points = 0..extra_stroke_points(path).len();
-        let mut all = merge_points(path, points.clone(), stroke_points.clone());
-        let first = all.next()?;
-        let mut bbox = all.fold(
-            MergeBox {
-                min: first,
-                max: first,
-            },
-            |bbox, p| bbox.union(MergeBox { min: p, max: p }),
-        );
-        let stroke_radius = stroke_outset(path);
-        // Keep completely clipped strokes independent. / 保留完全在视口外的描边。
-        if path.has_stroke
-            && !limits.viewport.overlaps(MergeBox {
-                min: MergePoint {
-                    x: bbox.min.x - stroke_radius,
-                    y: bbox.min.y - stroke_radius,
-                },
-                max: MergePoint {
-                    x: bbox.max.x + stroke_radius,
-                    y: bbox.max.y + stroke_radius,
-                },
-            })
-        {
-            return None;
-        }
-        let magnitude = bbox
-            .min
-            .x
-            .abs()
-            .max(bbox.min.y.abs())
-            .max(bbox.max.x.abs())
-            .max(bbox.max.y.abs());
-        // A square margin includes the radius in every direction and rounds outwards. / 正方形余量在所有方向都覆盖该半径，并向外留舍入余量。
-        let radius = limits.gap * 0.5 + stroke_radius + magnitude * (32.0 * f64::EPSILON);
-        bbox.min.x -= radius;
-        bbox.min.y -= radius;
-        bbox.max.x += radius;
-        bbox.max.y += radius;
-        Some(Self {
-            bbox,
-            radius,
-            points,
-            stroke_points,
-            hull: Vec::new(),
+    let length = points
+        .windows(2)
+        .map(|pair| {
+            (f64::from(pair[1].x) - f64::from(pair[0].x))
+                .hypot(f64::from(pair[1].y) - f64::from(pair[0].y))
         })
-    }
-
-    /// Builds the hull once using the original geometry's slice in the compound path. / 从合并路径中的原始几何切片构建一次凸包。
-    fn hull(&mut self, path: &SvgPath) -> &[MergePoint] {
-        if self.hull.is_empty() {
-            self.hull = svg_gjk::convex_hull(
-                merge_points(path, self.points.clone(), self.stroke_points.clone()).collect(),
-            );
-        }
-        &self.hull
-    }
+        .sum::<f64>();
+    // A closing segment is bounded by the open control polygon. / 闭合段长度不超过已计入的开放控制多边形。
+    let segments = ((length * 2.0 / period).ceil() as usize).saturating_mul(dashes.len());
+    points.len().saturating_add(segments.saturating_mul(2))
 }
 
-/// Reads all controls in Picture space, including paths with a local stroke matrix. / 读取 Picture 空间的全部控制点，含携带局部描边矩阵的路径。
-fn merge_points(
-    path: &SvgPath,
-    points: std::ops::Range<usize>,
-    stroke: std::ops::Range<usize>,
-) -> impl Iterator<Item = MergePoint> + '_ {
-    let matrix = path.stroke_style.as_ref().and_then(|s| s.matrix.as_deref());
-    path.points[points]
-        .chunks_exact(2)
-        .chain(extra_stroke_points(path)[stroke].chunks_exact(2))
-        .map(move |p| {
-            let (x, y) = (f64::from(p[0]), f64::from(p[1]));
-            if let Some(&[a, b, c, d, e, f]) = matrix {
-                MergePoint {
-                    x: f64::from(a) * x + f64::from(c) * y + f64::from(e),
-                    y: f64::from(b) * x + f64::from(d) * y + f64::from(f),
-                }
-            } else {
-                MergePoint { x, y }
-            }
-        })
-}
-
-/// Returns explicitly replayed stroke geometry when present. / 存在独立描边几何时返回其坐标。
-fn extra_stroke_points(path: &SvgPath) -> &[f32] {
-    path.stroke_style
-        .as_ref()
-        .and_then(|s| s.geometry.as_ref())
-        .map_or(&[], |g| &g.points)
-}
-
-/// Bounds the excursion of stroke caps and joins, including affine replay. / 保守估计仿射回放下描边端点和连接的外扩。
-fn stroke_outset(path: &SvgPath) -> f64 {
-    if !path.has_stroke {
-        return 0.0;
-    }
-    let style = path.stroke_style.as_ref();
-    let flags = style.map_or(0, |s| s.flags);
-    if flags & STROKE_OUTLINE != 0 {
-        return 0.0;
-    }
-    let cap = if flags & 3 == 2 {
-        std::f64::consts::SQRT_2
-    } else {
-        1.0
-    };
-    let join = if (flags >> 2) & 3 == 0 {
-        f64::from(style.map_or(DEFAULT_MITER_LIMIT, |s| s.miter_limit))
-    } else {
-        1.0
-    };
-    let scale = match style.and_then(|s| s.matrix.as_deref()) {
-        Some(&[a, b, c, d, _, _]) => f64::from(a)
-            .hypot(f64::from(c))
-            .max(f64::from(b).hypot(f64::from(d))),
-        _ => 1.0,
-    };
-    f64::from(path.stroke_width) * 0.5 * cap.max(join) * scale
-}
-
-/// Tracks a consecutive run with an index local to its first path. / 用相对首条路径的空间索引跟踪连续绘制段。
-#[flutter_rust_bridge::frb(ignore)]
-#[derive(Default)]
-struct DrawRun {
-    /// Output index of the only path eligible for appending. / 唯一允许追加的输出路径下标。
-    index: Option<usize>,
-    /// Fixed grid origin at the first path's padded top left corner. / 网格原点固定在首条路径外扩边界的左上角。
-    origin: Option<MergePoint>,
-    /// Geometry slices for original paths in the run. / 绘制段中各原始路径的几何切片。
-    shapes: Vec<MergeShape>,
-    /// Cells indexed by their fixed coordinates relative to the first path. / 按相对首条路径的固定坐标索引的单元。
-    grid: std::collections::HashMap<usize, Vec<usize>>,
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Counts calls per test thread. / 按测试线程统计进入合并段的次数。
-    static MERGE_APPEND_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-impl DrawRun {
-    /// Ends a run when crossing a group, image or incompatible draw. / 跨越分组、图像或不兼容绘制时结束当前段。
-    fn reset(&mut self) {
-        self.index = None;
-        self.origin = None;
-        self.shapes.clear();
-        self.grid.clear();
-    }
-
-    /// Appends the next sibling when paint matches, capacity remains and all members are disjoint. / 画笔一致、仍有容量且与所有成员相离时追加下一条同组路径。
-    fn append(&mut self, out: &mut [SvgPath], path: &mut SvgPath, limits: MergeRunLimits) -> bool {
-        #[cfg(test)]
-        MERGE_APPEND_CALLS.with(|calls| calls.set(calls.get() + 1));
-        if !merge_eligible(path, limits.small_rect_edge) {
-            self.reset();
-            return false;
-        }
-        if let Some(index) = self.index {
-            let previous = &mut out[index];
-            if self.shapes.len() < MERGE_MAX_PATHS
-                && same_merge_paint(previous, path)
-                && self.try_append(previous, path, limits)
-            {
-                return true;
-            }
-        }
-        self.reset();
-        self.index = Some(out.len());
-        false
-    }
-
-    /// Uses the fixed grid to find paths that may intersect. / 通过固定网格查找可能相交的路径。
-    fn try_append(
-        &mut self,
-        previous: &mut SvgPath,
-        path: &mut SvgPath,
-        limits: MergeRunLimits,
-    ) -> bool {
-        let Some(mut next) = MergeShape::new(path, limits) else {
-            return false;
-        };
-        let origin = if let Some(origin) = self.origin {
-            origin
-        } else {
-            let Some(first) = MergeShape::new(previous, limits) else {
-                return false;
-            };
-            let origin = first.bbox.min;
-            self.insert_cells(first.bbox, origin, limits.viewport_edge, 0);
-            self.origin = Some(origin);
-            self.shapes.push(first);
-            origin
-        };
-        let mut seen = [false; MERGE_MAX_PATHS];
-        for key in merge_cells(next.bbox, origin, limits.viewport_edge) {
-            for &index in self.grid.get(&key).into_iter().flatten() {
-                if std::mem::replace(&mut seen[index], true) {
-                    continue;
-                }
-                let shape = &mut self.shapes[index];
-                let radius = shape.radius + next.radius;
-                if shape.bbox.overlaps(next.bbox)
-                    && svg_gjk::intersects(shape.hull(previous), next.hull(path), radius)
-                {
-                    return false;
-                }
-            }
-        }
-        self.insert_cells(next.bbox, origin, limits.viewport_edge, self.shapes.len());
-        let main_start = previous.points.len();
-        let stroke_start = extra_stroke_points(previous).len();
-        next.points = main_start..main_start + path.points.len();
-        next.stroke_points = stroke_start..stroke_start + extra_stroke_points(path).len();
-        self.shapes.push(next);
-        previous.verbs.append(&mut path.verbs);
-        previous.points.append(&mut path.points);
-        if let (Some(a), Some(b)) = (
-            previous
-                .stroke_style
-                .as_mut()
-                .and_then(|s| s.geometry.as_mut()),
-            path.stroke_style.as_mut().and_then(|s| s.geometry.as_mut()),
-        ) {
-            a.verbs.append(&mut b.verbs);
-            a.points.append(&mut b.points);
-        }
-        true
-    }
-
-    /// Records one member in all cells touched by its padded box. / 将成员写入外扩边界覆盖的全部单元。
-    fn insert_cells(
-        &mut self,
-        bbox: MergeBox,
-        origin: MergePoint,
-        viewport_edge: f64,
-        index: usize,
-    ) {
-        for key in merge_cells(bbox, origin, viewport_edge) {
-            self.grid.entry(key).or_default().push(index);
-        }
-    }
-}
-
-/// Enumerates touched cells, mapping outlying coordinates to the outer cells. / 枚举覆盖的单元，超出范围的坐标归入最外侧单元。
-fn merge_cells(
-    bbox: MergeBox,
-    origin: MergePoint,
-    viewport_edge: f64,
-) -> impl Iterator<Item = usize> {
-    let cell = |v: f64, origin: f64| {
-        let normalized = ((v - origin) / viewport_edge * MERGE_CELLS_PER_EDGE as f64).floor();
-        (normalized + MERGE_CELLS_PER_EDGE as f64).clamp(0.0, (MERGE_GRID_EDGE - 1) as f64) as usize
-    };
-    let columns = cell(bbox.min.x, origin.x)..=cell(bbox.max.x, origin.x);
-    let rows = cell(bbox.min.y, origin.y)..=cell(bbox.max.y, origin.y);
-    rows.flat_map(move |row| {
-        columns
-            .clone()
-            .map(move |column| row * MERGE_GRID_EDGE + column)
-    })
-}
-
-/// Recognizes tiny closed rectangles that use a single cheap fill in Impeller. / 识别 Impeller 可用一次低成本填充的微型闭合矩形。
-fn is_small_fill_rect(path: &SvgPath, max_edge: f32) -> bool {
-    if path.has_stroke
-        || path.verbs
-            != [
-                WIRE_MOVE_TO,
-                WIRE_LINE_TO,
-                WIRE_LINE_TO,
-                WIRE_LINE_TO,
-                WIRE_CLOSE,
-            ]
-    {
-        return false;
-    }
-    let &[x0, y0, x1, y1, x2, y2, x3, y3] = path.points.as_slice() else {
-        return false;
-    };
-    let dx = (x0 - x2).abs();
-    let dy = (y0 - y2).abs();
-    dx > 0.0
-        && dy > 0.0
-        && dx.max(dy) <= max_edge
-        && ((x0 == x1 && x2 == x3 && y1 == y2 && y3 == y0)
-            || (y0 == y1 && y2 == y3 && x1 == x2 && x3 == x0))
-}
-
-/// Fully opaque ARGB alpha channel. / ARGB 完全不透明的 alpha 通道值。
-const OPAQUE_ALPHA: u32 = 255;
-
-/// Preserves primitive lines and tiny rectangles alongside independent paint effects. / 保留独立直线、微型矩形和带独立绘制特效的路径。
-fn merge_eligible(path: &SvgPath, small_rect_edge: f32) -> bool {
-    (path.has_fill || path.has_stroke)
-        && path.verbs.first() == Some(&WIRE_MOVE_TO)
-        && !is_small_fill_rect(path, small_rect_edge)
-        && path
-            .effects
-            .as_ref()
-            .is_none_or(|e| e.mask.is_none() && e.blur.is_none() && e.stroke_pattern.is_none())
-        && (!path.has_stroke
-            || (path.stroke_argb >> 24 == OPAQUE_ALPHA
-                // DrawLine and a compound stroked path can rasterize identical segments differently. / DrawLine 和复合描边可能以不同方式光栅化同一线段。
-                && !(path.verbs == [WIRE_MOVE_TO, WIRE_LINE_TO]
-                    && extra_stroke_points(path).is_empty())
-                && path
-                    .stroke_gradient
-                    .as_ref()
-                    .is_none_or(|g| g.stops.iter().all(|s| s.color_argb >> 24 == OPAQUE_ALPHA))))
-}
-
-/// Checks every replay paint value while keeping each distinct geometry slice. / 逐项对比回放画笔，并保留独立几何切片。
-fn same_merge_paint(a: &SvgPath, b: &SvgPath) -> bool {
-    a.has_fill == b.has_fill
-        && a.fill_argb == b.fill_argb
-        && a.even_odd == b.even_odd
-        && a.has_stroke == b.has_stroke
-        && a.stroke_argb == b.stroke_argb
-        && a.stroke_width == b.stroke_width
-        && a.stroke_first == b.stroke_first
-        && a.fill_gradient == b.fill_gradient
-        && a.stroke_gradient == b.stroke_gradient
-        && match (&a.stroke_style, &b.stroke_style) {
-            (Some(a), Some(b)) => {
-                a.flags == b.flags
-                    && a.miter_limit == b.miter_limit
-                    && a.matrix == b.matrix
-                    && a.geometry.is_some() == b.geometry.is_some()
-            }
-            (None, None) => true,
-            _ => false,
-        }
-        && a.effects.as_ref().and_then(|e| e.fill_pattern.as_ref())
-            == b.effects.as_ref().and_then(|e| e.fill_pattern.as_ref())
-}
-
-/// 更新本组的最近遮罩或模糊；两者都缺省时沿用父组上下文。
 fn extend_inherited(
     ctx: &Inherited,
     g: &usvg::Group,
+    blur: Option<SvgBlur>,
     expansion_budget: &mut ExpansionBudget,
 ) -> Result<Option<Inherited>, String> {
     let mask = g.mask();
-    let blur = gaussian_blur_of(g);
     if mask.is_none() && blur.is_none() {
         return Ok(None);
     }
@@ -2879,6 +2757,11 @@ fn extend_inherited(
     }))
 }
 
+/// Proves CSS filter provenance when the document contains no SVG filter definitions. / 源文档无 SVG 滤镜定义时确认 CSS 滤镜来源。
+fn has_only_css_filters(doc: &usvg::roxmltree::Document<'_>) -> bool {
+    !doc.descendants().any(|node| node.has_tag_name("filter"))
+}
+
 /// Extracts the `feGaussianBlur` sigma of [g]'s filter, in absolute-space
 /// units, when its filter list is exactly one filter holding exactly one
 /// Gaussian-blur primitive. Any other filter shape yields `None` (MVP scope —
@@ -2887,7 +2770,7 @@ fn extend_inherited(
 /// 当 [g] 的滤镜列表恰好是一个滤镜、且其中恰好只有一个高斯模糊图元时，取出其
 /// sigma（已换算到绝对坐标空间）。其他形态一律返回 `None`（MVP 范围——其他
 /// 图元列为后续工作）。
-fn gaussian_blur_of(g: &usvg::Group) -> Option<SvgBlur> {
+fn gaussian_blur_of(g: &usvg::Group, only_css_filters: bool) -> Option<SvgBlur> {
     let filters = g.filters();
     if filters.len() != 1 {
         return None;
@@ -2913,24 +2796,9 @@ fn gaussian_blur_of(g: &usvg::Group) -> Option<SvgBlur> {
     if !x.is_finite() || !y.is_finite() {
         return None;
     }
-    // usvg synthesizes this placeholder region for the unbounded CSS blur() function.
-    // usvg 为无区域限制的 CSS blur() 函数生成这个占位区域。
-    let css_function = primitives[0].result() == "result"
-        && primitives[0].rect() == filter.rect()
-        && primitives[0].color_interpolation() == usvg::filter::ColorInterpolation::SRGB
-        && filter
-            .id()
-            .strip_prefix("filter")
-            .is_some_and(|suffix| suffix.parse::<usize>().is_ok())
-        && g.bounding_box()
-            .and_then(|bbox| bbox.to_non_zero_rect())
-            .is_some_and(|bbox| {
-                filter.rect()
-                    == usvg::NonZeroRect::from_xywh(-0.5, -0.5, 2.0, 2.0)
-                        .unwrap()
-                        .bbox_transform(bbox)
-            });
-    let region = if css_function {
+    // Without an SVG definition, a lowered filter can only be a CSS function.
+    // 没有 SVG 滤镜定义时，已解析滤镜只能来自 CSS 函数。
+    let region = if only_css_filters {
         None
     } else {
         let r = filter.rect();
@@ -3504,17 +3372,6 @@ impl PathGeometry<'_> {
     }
 }
 
-/// Checks the same mapped coordinates as wire conversion without allocating. / 无分配地检查跨 FFI 转换使用的同一组变换后坐标。
-fn mapped_points_are_finite(path: &Path, transform: &Transform) -> bool {
-    // tiny-skia Path already guarantees finite source points. / tiny-skia Path 已保证源坐标有限。
-    transform.is_identity()
-        || path.points().iter().all(|point| {
-            let mut point = *point;
-            transform.map_points(std::slice::from_mut(&mut point));
-            point.x.is_finite() && point.y.is_finite()
-        })
-}
-
 /// Resolves drawable geometry before emitting coordinates or paint. / 在生成坐标和画笔前确定可绘制几何。
 fn prepare_path_geometry(p: &usvg::Path, transform: Transform) -> Option<PathGeometry<'_>> {
     if !p.is_visible() {
@@ -3891,11 +3748,6 @@ fn concat(a: svgtypes::Transform, b: svgtypes::Transform) -> svgtypes::Transform
 mod tests {
     use super::*;
 
-    /// 为既有解析回归测试保留启用合并的解析路径。
-    fn parse_svg(data: String, current_color: Option<u32>) -> Result<SvgScene, String> {
-        super::parse_svg_with_merge_policy(data, current_color, true)
-    }
-
     /// Keeps the standalone SVG viewport independent of painted extent. / 独立 SVG 固有视口不随绘制范围改变。
     #[test]
     fn static_svg_without_dimensions_uses_default_viewport() {
@@ -3913,7 +3765,7 @@ mod tests {
     #[test]
     fn default_viewport_preserves_css_attribute_selector_matching() {
         let scene = parse_svg(
-            "<svg xmlns='http://www.w3.org/2000/svg'><style>svg[width] rect { fill: red }</style><rect width='40' height='30'/></svg>".into(),
+            "<svg xmlns='http://www.w3.org/2000/svg'><style>svg[width] rect, svg[height] rect, svg[viewBox] > rect { fill: red } svg[viewBox] > svg[viewBox] rect { fill: red } svg[viewBox] + rect { fill: red } svg[viewBox] > svg rect { fill: red }</style><rect width='50%' height='50%'/></svg>".into(),
             None,
         )
         .unwrap();
@@ -3922,406 +3774,19 @@ mod tests {
             (DEFAULT_VIEWPORT_WIDTH, DEFAULT_VIEWPORT_HEIGHT)
         );
         assert_eq!(scene.paths[0].fill_argb, 0xff000000);
+        let bounds = scene.content_bounds.unwrap();
+        assert_eq!((bounds.right, bounds.bottom), (150.0, 75.0));
     }
 
-    /// Joins consecutive disjoint opaque fills. / 合并连续且相离的不透明填充。
+    /// Keeps a preexisting alias from matching the synthetic viewport. / 不让原有别名匹配合成视口。
     #[test]
-    fn disjoint_equal_fills_share_a_draw_call() {
-        let scene =
-            merge_scene("<rect x='1' width='4' height='4'/><rect x='15' width='4' height='4'/>");
-        assert_eq!(scene.paths.len(), 1);
-        assert_eq!(
-            scene.paths[0]
-                .verbs
-                .iter()
-                .filter(|&&verb| verb == 0)
-                .count(),
-            2
-        );
-    }
-
-    /// Keeps small rectangular fills and line strokes as independent primitives. / 保留微型矩形填充和线段描边的独立图元。
-    #[test]
-    fn preserves_tiny_rectangles_and_straight_strokes() {
-        let scene = merge_scene(
-            "<rect x='1' width='2' height='1'/><path d='M12 0V2H14V0Z'/>
-             <path d='M1 10L3 11' fill='none' stroke='black'/>
-             <path d='M12 10L14 11' fill='none' stroke='black'/>
-             <path d='M1 20L3 21L5 20' fill='none' stroke='black'/>
-             <path d='M12 20L14 21L16 20' fill='none' stroke='black'/>",
-        );
-        assert_eq!(
-            scene
-                .paths
-                .iter()
-                .map(|path| path.verbs.len())
-                .collect::<Vec<_>>(),
-            [5, 5, 2, 2, 6]
-        );
-    }
-
-    /// Merges compatible siblings inside a clip that contains strokes. / 裁剪区含描边时仍合并相容的同组路径。
-    #[test]
-    fn clipped_fills_and_multisegment_strokes_can_merge() {
-        let scene = merge_scene(
-            "<defs><clipPath id='c'><rect width='100' height='100'/></clipPath></defs>
-             <g clip-path='url(#c)'>
-               <rect width='4' height='4'/><rect x='12' width='4' height='4'/>
-               <path d='M1 20L3 21L5 20' fill='none' stroke='black'/>
-               <path d='M12 20L14 21L16 20' fill='none' stroke='black'/>
-             </g>",
-        );
-        assert_eq!(
-            scene
-                .paths
-                .iter()
-                .map(|path| path.verbs.len())
-                .collect::<Vec<_>>(),
-            [10, 6]
-        );
-    }
-
-    /// Keeps overlapping or independently composited paths in order. / 保留有重叠或独立合成的原始绘制顺序。
-    #[test]
-    fn unsafe_path_pairs_keep_separate_draw_calls() {
-        let cases = [
-            (
-                "opposite windings with touching bounds",
-                "<path d='M0 0H4V4H0Z'/><path d='M4 0V4H8V0Z'/>",
-            ),
-            (
-                "overlapping translucent fills",
-                "<rect width='9' height='4' fill-opacity='.5'/><rect x='8' width='9' height='4' fill-opacity='.5'/>",
-            ),
-            (
-                "object bounding box gradient matrices",
-                "<defs><radialGradient id='g'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></radialGradient></defs><rect width='4' height='4' fill='url(#g)'/><rect x='20' width='5' height='4' fill='url(#g)'/>",
-            ),
-            (
-                "different groups",
-                "<g opacity='.9'><rect width='4' height='4'/></g><rect x='20' width='4' height='4'/>",
-            ),
-            (
-                "different clip scopes",
-                "<defs><clipPath id='c'><rect width='100' height='50'/></clipPath></defs><g clip-path='url(#c)'><rect width='4' height='4'/></g><rect x='20' width='4' height='4'/>",
-            ),
-            (
-                "another earlier box in the same batch",
-                "<rect width='4' height='4'/><rect x='20' width='4' height='4'/><rect x='1' width='4' height='4'/>",
-            ),
-        ];
-        for (name, body) in cases {
-            assert_eq!(merge_scene(body).paths.len(), 2, "{name}");
-        }
-    }
-
-    /// Overlapping stroke outsets block a merge of disjoint centerlines. / 中心线相离但描边外扩相交时禁止合并。
-    #[test]
-    fn overlapping_stroke_outsets_block_merge() {
-        const PAINT: &str =
-            "fill='none' stroke='black' stroke-width='4' stroke-linecap='square' stroke-linejoin='bevel'";
-        for (second, expected) in [("M8 10L10 10L12 11", 2), ("M18 10L20 10L22 11", 1)] {
-            let scene = merge_scene(&format!(
-                "<path d='M1 11L3 10L5 10' {PAINT}/><path d='{second}' {PAINT}/>"
-            ));
-            assert_eq!(scene.paths.len(), expected, "{second}");
-        }
-    }
-
-    /// Parses merge fixtures without moving their Picture coordinates. / 解析合并夹具且保持 Picture 坐标原样。
-    fn merge_scene(content: &str) -> SvgScene {
-        let tree = merge_fixture_tree(content);
-        collect_scene(&tree, tree.size(), SceneMerge::new(tree.size())).unwrap()
-    }
-
-    /// Provides a fixed viewport for the merge tests. / 为合并测试提供固定视口。
-    fn merge_fixture_tree(content: &str) -> usvg::Tree {
-        usvg::Tree::from_str(
-            &format!(
-                "<svg xmlns='http://www.w3.org/2000/svg' width='256' height='256'>{content}</svg>"
-            ),
-            usvg_options(),
-        )
-        .unwrap()
-    }
-
-    /// Verifies the native and Dart thresholds against the Dart source fixture. / 用 Dart 源码夹具核对原生和 Dart 的门槛。
-    #[test]
-    fn merge_thresholds_match_dart_raster_cache() {
-        let dart = include_str!("../../../lib/src/xvg_raster_cache.dart");
-        for (name, expected) in [
-            ("xvgRasterMinPaths", MERGE_MIN_PATHS),
-            ("xvgRasterMinPoints", MERGE_MIN_POINTS),
-        ] {
-            let prefix = format!("const {name} = ");
-            let literal = dart
-                .lines()
-                .find_map(|line| line.strip_prefix(&prefix))
-                .unwrap();
-            assert_eq!(
-                literal.trim_end_matches(';').replace('_', "").parse(),
-                Ok(expected)
-            );
-        }
-    }
-
-    /// Checks the public parse path against the no-merge SSE and counts calls into the draw run. / 从公开解析入口对比无合并 SSE，并核对进入合并段的次数。
-    #[test]
-    fn icon_skips_merge_and_preserves_wire_bytes() {
-        use crate::frb_generated::SseEncode;
-        let source = "<svg xmlns='http://www.w3.org/2000/svg' width='256' height='256'><rect width='4' height='4'/><rect x='15' width='4' height='4'/></svg>";
-        let tree = usvg::Tree::from_str(source, usvg_options()).unwrap();
-        let mut expected = flutter_rust_bridge::for_generated::SseSerializer::new();
-        collect_scene(&tree, tree.size(), ())
-            .unwrap()
-            .sse_encode(&mut expected);
-        MERGE_APPEND_CALLS.with(|calls| calls.set(0));
-        let expected = expected.cursor.into_inner();
-        for allow in [false, true] {
-            assert_eq!(merge_wire_bytes(source, allow), expected);
-        }
-        MERGE_APPEND_CALLS.with(|calls| assert_eq!(calls.get(), 0));
-        assert_eq!(
-            merge_scene("<rect width='4' height='4'/><rect x='15' width='4' height='4'/>")
-                .paths
-                .len(),
-            1
-        );
-    }
-
-    /// 检查 FFI 入口关闭时逐字节保留独立绘制，开启时合并达标场景。
-    #[test]
-    fn parse_merge_switch_controls_eligible_scenes() {
-        use crate::frb_generated::SseEncode;
-        let body = "<rect width='4' height='4'/><rect x='15' width='4' height='4'/>";
-        let tree = merge_fixture_tree(&body.repeat(MERGE_MIN_PATHS / 2));
-        let source = format!(
-            "<svg xmlns='http://www.w3.org/2000/svg' width='256' height='256'>{}</svg>",
-            body.repeat(MERGE_MIN_PATHS / 2)
-        );
-        let mut expected = flutter_rust_bridge::for_generated::SseSerializer::new();
-        collect_scene(&tree, tree.size(), ())
-            .unwrap()
-            .sse_encode(&mut expected);
-        MERGE_APPEND_CALLS.with(|calls| calls.set(0));
-        assert_eq!(
-            merge_wire_bytes(&source, false),
-            expected.cursor.into_inner()
-        );
-        MERGE_APPEND_CALLS.with(|calls| assert_eq!(calls.get(), 0));
-
-        let merged = super::parse_svg_with_merge_policy(source, None, true).unwrap();
-        assert_eq!(merged.paths.len(), MERGE_MIN_PATHS / 2);
-        MERGE_APPEND_CALLS.with(|calls| assert_eq!(calls.get(), MERGE_MIN_PATHS));
-    }
-
-    /// 验证完全在视口外的描边保留原绘制，跨入视口的相离描边仍可合并。
-    #[test]
-    fn preserves_fully_clipped_strokes() {
-        const PAINT: &str = "fill='none' stroke='black' stroke-linejoin='bevel'";
-        for (x, expected) in [(-2.0, 2), (-0.1, 1)] {
-            let scene = merge_scene(&format!(
-                "<path d='M{x} 4l-.1 4l.1 -4' {PAINT}/><path d='M24 4l2 4l2 -4' {PAINT}/>"
-            ));
-            assert_eq!(scene.paths.len(), expected, "{x}");
-        }
-    }
-
-    /// Compares implicit and explicit viewports with CSS attribute selectors present. / 有 CSS 属性选择器时对比隐式和显式视口。
-    fn assert_default_viewport_merge_matches(first_two: &str, filler: &str) {
-        let body = format!(
-            "<style>svg[data-unused] path {{ fill: blue }}</style>{first_two}{}",
-            filler.repeat(MERGE_MIN_PATHS - 2)
-        );
-        let implicit = format!("<svg xmlns='http://www.w3.org/2000/svg'>{body}</svg>");
-        let explicit = format!(
-            "<svg xmlns='http://www.w3.org/2000/svg' width='{DEFAULT_VIEWPORT_WIDTH}' height='{DEFAULT_VIEWPORT_HEIGHT}'>{body}</svg>"
-        );
-        let scene = super::parse_svg_with_merge_policy(implicit.clone(), None, true).unwrap();
-        assert_eq!(
-            (scene.width, scene.height, scene.paths.len()),
-            (
-                DEFAULT_VIEWPORT_WIDTH,
-                DEFAULT_VIEWPORT_HEIGHT,
-                MERGE_MIN_PATHS
-            )
-        );
-        assert_eq!(
-            merge_wire_bytes(&implicit, true),
-            merge_wire_bytes(&explicit, true)
-        );
-    }
-
-    /// Keeps strokes beyond the implicit viewport independent. / 让隐式视口之外的描边保持独立。
-    #[test]
-    fn default_viewport_preserves_clipped_strokes_with_attribute_selectors() {
-        const PAINT: &str = "fill='none' stroke='black'";
-        assert_default_viewport_merge_matches(
-            &format!(
-                "<path d='M310 10L311 11L310 12' {PAINT}/><path d='M10 10L11 11L10 12' {PAINT}/>"
-            ),
-            "<rect x='395' y='110' width='4' height='4' fill='red'/>",
-        );
-    }
-
-    /// Uses the implicit viewport's gap for almost-touching fills. / 用隐式视口的间隙门槛判断近邻填充。
-    #[test]
-    fn default_viewport_sets_merge_gap_with_attribute_selectors() {
-        assert_default_viewport_merge_matches(
-            "<rect x='4' y='4' width='4' height='4'/><rect x='8.4' y='4' width='4' height='4'/>",
-            "<rect x='22' y='10' width='4' height='4' fill='red'/>",
-        );
-    }
-
-    /// Checks both inclusive thresholds against visible paths and raw control points. / 验证可见路径数和原始控制点数两项门槛均包含等号。
-    #[test]
-    fn merge_gate_counts_paths_and_curve_control_points() {
-        let rect = "<rect width='4' height='4'/>";
-        let curves = "C9 1 9 9 1 9".repeat((MERGE_MIN_POINTS - 1) / 3);
-        for (body, qualifies) in [
-            (rect.repeat(MERGE_MIN_PATHS - 1), false),
-            (rect.repeat(MERGE_MIN_PATHS), true),
-            (format!("<path d='M1 1{curves}L1 1Z'/>"), false),
-            (format!("<path d='M1 1{curves}Q9 1 1 1Z'/>"), true),
-        ] {
-            let tree = merge_fixture_tree(&body);
-            assert_eq!(qualifies_for_merge(tree.root(), 0, &mut (0, 0)), qualifies);
-            MERGE_APPEND_CALLS.with(|calls| calls.set(0));
-            try_scene_from_tree(&tree, tree.size(), true).unwrap();
-            MERGE_APPEND_CALLS.with(|calls| assert_eq!(calls.get() > 0, qualifies));
-        }
-    }
-
-    /// Confirms hidden and transparent paths do not contribute to the raw gate. / 验证隐藏路径和零透明度分组不计入原始门槛。
-    #[test]
-    fn merge_gate_ignores_invisible_paths() {
-        let visible = "<rect width='4' height='4'/>";
-        let hidden = "<rect width='4' height='4' visibility='hidden'/>";
-        let tree = merge_fixture_tree(&format!(
-            "{visible}{}<g opacity='0'>{}</g>",
-            hidden.repeat(MERGE_MIN_PATHS),
-            visible.repeat(MERGE_MIN_PATHS)
-        ));
-        let mut counts = (0, 0);
-        assert!(!qualifies_for_merge(tree.root(), 0, &mut counts));
-        assert_eq!(counts, (1, 4));
-    }
-
-    /// Keeps geometry expanded only by dashing out of the raw point count. / 验证仅由虚线展开产生的点不计入原始门槛。
-    #[test]
-    fn merge_gate_does_not_count_expanded_dash_points() {
-        let tree = merge_fixture_tree(
-            "<path d='M0 0H20000' fill='none' stroke='black' stroke-dasharray='1 1'/>",
-        );
-        let mut counts = (0, 0);
-        assert!(!qualifies_for_merge(tree.root(), 0, &mut counts));
-        assert_eq!(counts, (1, 2));
-        assert!(reaches_drawable_threshold(tree.root(), 0, &mut (0, 0)));
-        MERGE_APPEND_CALLS.with(|calls| calls.set(0));
-        let scene = try_scene_from_tree(&tree, tree.size(), true).unwrap();
-        assert!(scene.paths[0].points.len() / 2 >= MERGE_MIN_POINTS);
-        MERGE_APPEND_CALLS.with(|calls| assert_eq!(calls.get(), 0));
-    }
-
-    /// Checks that unlimited runs can extend beyond the viewport and still reject overlap there. / 验证不限跨度的合并段可跨出视口，且仍拒绝视口外重叠。
-    #[test]
-    fn unlimited_span_still_checks_off_viewport_overlap() {
-        for (first, second, width) in [(950.0, 952.0, 4.0), (1e25, 1.000005e25, 1e20)] {
-            let scene = merge_scene(&format!(
-                "<rect width='4' height='4'/><rect x='{first}' width='{width}' height='4'/><rect x='{second}' width='{width}' height='4'/>"
-            ));
-            assert_eq!(
-                scene
-                    .paths
-                    .iter()
-                    .map(|path| path.verbs.len())
-                    .collect::<Vec<_>>(),
-                [10, 5]
-            );
-        }
-    }
-
-    /// Separates overlapping boxes with a convex-hull projection. / 用凸包投影分离包围盒重叠的斜形。
-    #[test]
-    fn disjoint_diagonal_hulls_merge_despite_overlapping_boxes() {
-        let scene =
-            merge_scene("<path d='M1 1L20 20L21 19L2 0Z'/><path d='M1 7L20 26L21 25L2 6Z'/>");
-        assert_eq!(scene.paths.len(), 1);
-        assert_eq!(scene.paths[0].verbs, [0, 1, 1, 1, 4, 0, 1, 1, 1, 4]);
-    }
-
-    /// Near or overlapping hulls remain individual draws. / 过近或相交的凸包保留为单独绘制。
-    #[test]
-    fn intersecting_or_close_diagonal_hulls_remain_separate() {
-        for second in ["M1 21L20 1L21 2L2 22Z", "M1 2L20 21L21 20L2 1Z"] {
-            let scene = merge_scene(&format!(
-                "<path d='M1 1L20 20L21 19L2 0Z'/><path d='{second}'/>"
-            ));
-            assert_eq!(scene.paths.len(), 2);
-        }
-    }
-
-    /// The midpoint of an endpoint/control pair can underbound a cubic. / 端点与控制点中点可能低估三次曲线的覆盖。
-    #[test]
-    fn cubic_bulge_outside_control_midpoints_blocks_merge() {
-        for (y, expected) in [(17, 2), (28, 1)] {
-            let scene = merge_scene(&format!(
-                "<path d='M1 1C1 25 21 25 21 1Z'/><rect x='10' y='{y}' width='3' height='3'/>"
-            ));
-            assert_eq!(scene.paths.len(), expected, "{y}");
-            assert!(scene.paths[0].verbs.contains(&WIRE_CUBIC_TO));
-        }
-    }
-
-    /// Keeps the two same-color runs on either side of the middle draw. / 保持同色绘制段位于中间绘制的两侧。
-    #[test]
-    fn merge_keeps_draw_order_and_contour_order() {
-        let scene = merge_scene("<rect x='1' width='3' height='3'/><rect x='6' width='3' height='3'/><rect x='1' width='24' height='1' fill='red'/><rect x='11' width='3' height='3'/><rect x='16' width='3' height='3'/>");
-        assert_eq!(
-            scene.paths.iter().map(|p| p.fill_argb).collect::<Vec<_>>(),
-            [0xff000000, 0xffff0000, 0xff000000]
-        );
-        assert_eq!(scene.paths[0].points[0], 1.0);
-        assert_eq!(scene.paths[0].points[8], 6.0);
-        assert_eq!(scene.paths[2].points[0], 11.0);
-        assert_eq!(scene.paths[2].points[8], 16.0);
-    }
-
-    /// Starts another draw after 1,024 originals even when all are disjoint. / 即使全部相离，合并 1024 条原始路径后也会开启下一次绘制。
-    #[test]
-    fn merge_caps_original_paths_per_draw() {
-        let mut body = String::new();
-        for index in 0..MERGE_MAX_PATHS + 2 {
-            let x = (index % 33) * 8;
-            let y = (index / 33) * 8;
-            body.push_str(&format!("<rect x='{x}' y='{y}' width='3' height='3'/>"));
-        }
-        let scene = merge_scene(&body);
-        assert_eq!(
-            scene
-                .paths
-                .iter()
-                .map(|p| p.verbs.len())
-                .collect::<Vec<_>>(),
-            [MERGE_MAX_PATHS * 5, 10]
-        );
-    }
-
-    /// Matches resolved paint servers and excludes translucent strokes. / 匹配已解析的画笔服务器并排除半透明描边。
-    #[test]
-    fn compatible_shaders_and_opaque_strokes_can_merge() {
-        for (paint, expected) in [
-            ("fill='url(#g)'", 1),
-            ("fill='url(#p)'", 1),
-            ("fill='none' stroke='red' stroke-width='1'", 1),
-            (
-                "fill='none' stroke='red' stroke-width='1' stroke-opacity='.5'",
-                2,
-            ),
-        ] {
-            let scene = merge_scene(&format!("<defs><linearGradient id='g' gradientUnits='userSpaceOnUse'><stop stop-color='red'/><stop offset='1' stop-color='blue'/></linearGradient><pattern id='p' patternUnits='userSpaceOnUse' width='4' height='4'><rect width='2' height='2'/></pattern></defs><path d='M0 0h4l-4 4Z' {paint}/><path d='M12 0h4l-4 4Z' {paint}/>"));
-            assert_eq!(scene.paths.len(), expected, "{paint}");
-        }
+    fn root_viewport_alias_skips_existing_selector_names() {
+        let source = "<svg xmlns='http://www.w3.org/2000/svg' data-xvg-source-viewbox-0='old'><style>svg[viewBox] rect {fill:red} svg[data-xvg-source-viewbox-0] rect {stroke:blue}</style><rect width='50%' height='50%'/></svg>";
+        let scene = parse_svg(source.into(), None).unwrap();
+        let path = &scene.paths[0];
+        assert_eq!(path.fill_argb, 0xff000000);
+        assert_eq!(path.stroke_argb, 0xff0000ff);
+        assert_eq!(fresh_viewbox_alias(source), "data-xvg-source-viewbox-1");
     }
 
     /// 解析静态测试内容，统一 viewport。
@@ -4522,7 +3987,6 @@ mod tests {
             &mut 0,
             &mut ExpansionBudget::default(),
             &mut SceneBounds::default(),
-            &mut (),
         )
         .unwrap();
         assert!(paths.is_empty());
@@ -5703,16 +5167,11 @@ mod tests {
             .unwrap();
     }
 
-    /// 编码既有回归用例的合并版场景。
+    /// Encodes a scene for wire regressions. / 编码场景，供 FFI 逐字节对照。
     fn wire_bytes(source: &str) -> Vec<u8> {
-        merge_wire_bytes(source, true)
-    }
-
-    /// 用显式合并策略编码场景，供 FFI 逐字节对照。
-    fn merge_wire_bytes(source: &str, allow_path_merge: bool) -> Vec<u8> {
         use crate::frb_generated::SseEncode;
         let mut ser = flutter_rust_bridge::for_generated::SseSerializer::new();
-        super::parse_svg_with_merge_policy(source.into(), None, allow_path_merge)
+        super::parse_svg(source.into(), None)
             .unwrap()
             .sse_encode(&mut ser);
         ser.cursor.into_inner()
@@ -5996,23 +5455,8 @@ mod tests {
                     std::thread::Builder::new()
                         .stack_size(1 << 20)
                         .spawn(|| {
-                            const RECT: &str = "<rect width='1' height='1'/>";
-                            let qualified = rework_nested_groups(127)
-                                .replace(RECT, &RECT.repeat(MERGE_MIN_PATHS));
-                            for allow in [false, true] {
-                                assert!(super::parse_svg_with_merge_policy(
-                                    qualified.clone(),
-                                    None,
-                                    allow
-                                )
-                                .is_ok());
-                                assert!(super::parse_svg_with_merge_policy(
-                                    rework_nested_groups(128),
-                                    None,
-                                    allow
-                                )
-                                .is_err());
-                            }
+                            assert!(parse_svg(rework_nested_groups(127), None).is_ok());
+                            assert!(parse_svg(rework_nested_groups(128), None).is_err());
                         })
                         .unwrap()
                         .join()
@@ -6115,7 +5559,7 @@ mod tests {
                 hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
             }
         }
-        assert_eq!(hash, 0x116a80b1c8b2ccdf, "full SSE wire bytes changed");
+        assert_eq!(hash, 0x953a340b4ee3368f, "full SSE wire bytes changed");
     }
 
     /// Verifies the existing empty fields and the fixed-size bound. / 验证已有空字段和定长边界。
@@ -6238,7 +5682,8 @@ mod tests {
             if effect == "clip-path" {
                 let list = scene.display_list.as_ref().unwrap();
                 assert_eq!(list.clips.len(), 1);
-                assert_eq!(list.commands.len(), outputs + 2);
+                assert_eq!(list.commands.len(), outputs + 4);
+                assert_eq!(list.commands[1].kind, PUSH_OPACITY);
                 assert_eq!(list.clips[0].points.len(), shapes * 8);
                 assert!(list.clips[0]
                     .points
@@ -6476,7 +5921,6 @@ mod tests {
                 &mut (64 * 1024 * 1024),
                 &mut ExpansionBudget::default(),
                 &mut SceneBounds::default(),
-                &mut (),
             )
             .unwrap();
             assert_eq!(paths.len(), usize::from(depth < MAX_DEPTH));
@@ -7127,8 +6571,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 (PUSH_CLIP, 0),
+                (PUSH_OPACITY, 0),
                 (DRAW_PATH, 0),
                 (DRAW_PATH, 1),
+                (POP_OPACITY, 0),
                 (POP_CLIP, 0)
             ]
         );
@@ -7183,7 +6629,6 @@ mod tests {
             &mut 0,
             &mut budget,
             &mut SceneBounds::default(),
-            &mut (),
         )
         .unwrap();
         assert!(paths.is_empty());
@@ -7366,6 +6811,37 @@ mod tests {
         assert_eq!(content_bounds(source), Some([10.0, 20.0, 70.0, 70.0]));
     }
 
+    /// Includes the invisible-to-usvg square dash join extension. / 计入 usvg 连续描边边界遗漏的方端帽。
+    #[test]
+    fn square_dash_caps_can_extend_past_the_intrinsic_viewport() {
+        let source = "<svg xmlns='http://www.w3.org/2000/svg' width='100' height='100'><path d='M20 26L40 6L60 26' fill='none' stroke='red' stroke-width='10' stroke-linejoin='bevel' stroke-linecap='square' stroke-dasharray='28.28 100'/></svg>";
+        let bounds = content_bounds(source).unwrap();
+        assert!(bounds[1] < -1.0);
+        assert!(bounds[0] < 16.0);
+    }
+
+    /// Distinguishes CSS blur from a matching explicit SVG filter. / 区分 CSS 模糊与参数相同的显式 SVG 滤镜。
+    #[test]
+    fn explicit_gaussian_filter_region_survives_css_lookalike() {
+        let explicit = opacity_scene("<defs><filter id='filter0' x='-50%' y='-50%' width='200%' height='200%' color-interpolation-filters='sRGB'><feGaussianBlur result='result' stdDeviation='16'/></filter></defs><rect x='10' y='10' width='20' height='20' filter='url(#filter0)'/>");
+        let css =
+            opacity_scene("<rect x='10' y='10' width='20' height='20' style='filter:blur(16px)'/>");
+        let blur = |scene: SvgScene| {
+            scene.paths[0]
+                .effects
+                .as_ref()
+                .unwrap()
+                .blur
+                .clone()
+                .unwrap()
+        };
+        let explicit = blur(explicit);
+        let css = blur(css);
+        assert_eq!(explicit.std_dev_x, css.std_dev_x);
+        assert_eq!(explicit.region, Some(vec![0.0, 0.0, 40.0, 40.0]));
+        assert!(css.region.is_none());
+    }
+
     /// Root viewBox does not clip geometry. / 根 viewBox 不裁剪图形边界。
     #[test]
     fn content_bounds_keep_geometry_outside_viewbox() {
@@ -7489,7 +6965,7 @@ mod final_corpus_audit {
                         }
                     }
                     for cc in [None, Some(0xffff7a00)] {
-                        let (status, bytes) = match parse_svg_with_merge_policy(source.clone(), cc, true) {
+                        let (status, bytes) = match parse_svg(source.clone(), cc) {
                             Ok(scene) => {
                                 let mut ser =
                                     flutter_rust_bridge::for_generated::SseSerializer::new();

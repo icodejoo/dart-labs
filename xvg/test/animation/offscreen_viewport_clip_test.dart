@@ -331,6 +331,18 @@ class _ClipAuditCanvas implements Canvas {
     delegate.restore();
   }
 
+  /// Reads the real save depth. / 读取真实画布的保存深度。
+  @override
+  int getSaveCount() => delegate.getSaveCount();
+
+  /// Restores each audited state. / 逐层恢复已审计的状态。
+  @override
+  void restoreToCount(int count) {
+    while (getSaveCount() > count) {
+      restore();
+    }
+  }
+
   @override
   void clipRect(
     Rect rect, {

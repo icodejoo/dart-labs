@@ -41,6 +41,10 @@ usvg = { version = "0.50", default-features = false }
 # 使 Dart 动画引擎不必手写这两张表。
 svgtypes = "0.16"
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+# Reuse usvg 0.50 and keep tiny-skia's default SIMD. / 复用 usvg 0.50，保留 tiny-skia 默认 SIMD。
+resvg = { version = "0.50", default-features = false }
+
 [profile.release]
 opt-level = "z"
 lto = true

@@ -9,23 +9,24 @@
 
 import 'dart:async';
 import 'dart:collection';
-import 'dart:developer' as developer;
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform, kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 
-import 'animation/svg_path_data.dart' show parseSvgPathData;
 import 'animation/svg_theme.dart';
 import 'cold_mount_budget.dart';
 import 'pixel_snap_layer.dart';
+import 'raster_bytes_stub.dart'
+    if (dart.library.ffi) 'raster_bytes_native.dart'
+    show xvgPrepareLargeSvg;
+import 'rust/api/raster.dart';
 import 'rust/api/svg.dart';
 import 'svg_affine.dart';
+import 'xvg_cpu_raster.dart';
 import 'xvg_raster_cache.dart';
-
-part 'path_merge_probe.dart';
 
 /// 原生端大 SVG 冷未命中阈值，按 `String.length` 的 UTF-16 码元数计。
 /// SM-A566B 四轮 120 Hz 实测，16 KiB 是同步解析加录制 p50 首次超过
@@ -33,6 +34,9 @@ part 'path_merge_probe.dart';
 /// 1.513 ms。详见 `benchmark/async_threshold_results.md`。
 @visibleForTesting
 const staticSvgAsyncParseThreshold = 16 * 1024;
+
+/// Large inputs avoid synchronous UTF-8 encoding and FFI copies on the UI isolate. / 大源避开 UI isolate 上的同步 UTF-8 编码及 FFI 拷贝。
+const _nativeInputStagingThreshold = 512 << 10;
 
 /// 测试和基准可覆盖阈值，覆盖值只在原生端生效。
 @visibleForTesting
@@ -44,7 +48,9 @@ const _drawPath = 0,
     _pushOpacity = 2,
     _popOpacity = 3,
     _pushClip = 4,
-    _popClip = 5;
+    _popClip = 5,
+    _pushEffect = 6,
+    _popEffect = 7;
 
 /// Compositing modes in Rust wire order. / 按 Rust 传输顺序排列的合成模式。
 const _layerBlendModes = [
@@ -69,6 +75,34 @@ const _layerBlendModes = [
 
 /// Marks pre-stroked geometry drawn as a fill. / 标记应以填充方式绘制的描边轮廓。
 const _strokeOutline = 1 << 4;
+
+/// A resolved static widget input and its intrinsic size. / 静态组件选中的渲染输入及固有尺寸。
+typedef _StaticAsset = ({
+  RustSvgPictureInfo? picture,
+  XvgRasterSourceLease? raster,
+  Size size,
+  bool pixelSnapRisk,
+  (String, int?)? key,
+});
+
+/// Adapts a cached Picture to the widget's resolved input. / 将缓存 Picture 转为静态组件输入。
+_StaticAsset _vectorAsset(RustSvgPictureInfo info) => (
+  picture: info,
+  raster: null,
+  size: info.size,
+  pixelSnapRisk: info.hasPixelSnapRisk,
+  key: null,
+);
+
+/// Whether this widget should attempt native raster admission. / 静态组件是否应检查原生预渲染准入。
+bool get _canUseCpuRaster => !kIsWeb && xvgRasterCacheOverride == null;
+
+/// Routes dashed markup off the UI isolate before geometry can expand. / 在虚线几何展开前将虚线源码交给后台。
+final _dashPattern = RegExp('stroke-dasharray', caseSensitive: false);
+
+/// Uses the native staging buffer for large widget and image-provider sources. / 大组件源与 ImageProvider 共用原生暂存输入。
+bool _stagesNativeInput(String source) =>
+    !kIsWeb && source.length >= _nativeInputStagingThreshold;
 
 /// Web demo 的 wasm 构建不使用共享内存，无法依赖 FRB 的异步 worker。
 bool _shouldParseAsync(String source) =>
@@ -325,18 +359,21 @@ class RustXvgPictureCache {
     int? currentColorArgb,
   ) async {
     final stopwatch = _startParseMissStopwatch();
-    final allowPathMerge = _allowPathMerge;
-    final scene = _shouldParseAsync(source)
-        ? await parseSvgAsync(
-            data: source,
-            currentColor: currentColorArgb,
-            allowPathMerge: allowPathMerge,
-          )
-        : parseSvg(
-            data: source,
-            currentColor: currentColorArgb,
-            allowPathMerge: allowPathMerge,
-          );
+    final scene = _stagesNativeInput(source)
+        ? (await xvgPrepareLargeSvg(source, currentColorArgb, 0, 0)).scene!
+        : _shouldParseAsync(source) ||
+              (!kIsWeb && _dashPattern.hasMatch(source))
+        ? await parseSvgAsync(data: source, currentColor: currentColorArgb)
+        : parseSvg(data: source, currentColor: currentColorArgb);
+    final info = scene.images.isEmpty
+        ? _recordScene(scene, const [])
+        : await _recordDecodedScene(scene);
+    _reportParseMiss(stopwatch);
+    return _publish(key, info);
+  }
+
+  /// Decodes each embedded bitmap and records the original GPU display list. / 解码内嵌位图并录制原有 GPU 显示列表。
+  Future<RustSvgPictureInfo> _recordDecodedScene(SvgScene scene) async {
     final RustSvgPictureInfo info;
     if (scene.images.isEmpty) {
       info = _recordScene(scene, const []);
@@ -370,7 +407,11 @@ class RustXvgPictureCache {
         }
       }
     }
-    _reportParseMiss(stopwatch);
+    return info;
+  }
+
+  /// Publishes a newly recorded Picture or uses the winner of a concurrent load. / 发布新录制的 Picture，或复用并发加载先发布的结果。
+  RustSvgPictureInfo _publish((String, int?) key, RustSvgPictureInfo info) {
     // A synchronous render can publish while this task awaits. / 此任务等待期间，同步渲染可能已写入缓存。
     final hit = _touch(key);
     if (hit != null) {
@@ -379,6 +420,185 @@ class RustXvgPictureCache {
     }
     _store(key, info);
     return info;
+  }
+
+  /// Marks GPU pictures whose source already went through native admission. / 标记已检查原生预渲染准入的 GPU Picture。
+  final _gpuRouted = Expando<bool>();
+
+  /// Shares an ongoing widget load without retaining completed native trees in the Picture cache. / 共用在途加载，完成的原生树不留在 Picture 缓存中。
+  final _widgetLoads = <(String, int?), Future<_StaticAsset>>{};
+
+  /// Maximum number of parsed CPU sources retained for scrolling and repeated mounts. / 滚动回访及重复挂载可保留的 CPU 解析源数量上限。
+  static const _rasterCapacity = 8;
+
+  /// CPU tree LRU with explicit ownership separate from GPU pictures. / 显式持有的 CPU 树 LRU，与 GPU Picture 独立。
+  final _rasterSources = <(String, int?), _StaticAsset>{};
+
+  /// Concurrent requests for a same-tree GPU fallback. / 同一解析树 GPU 回退的并发请求。
+  final _fallbackLoads = <(String, int?), Future<RustSvgPictureInfo>>{};
+
+  /// Promotes a parsed CPU hit to the most recently used entry. / 将命中的 CPU 解析树提升为最近使用项。
+  _StaticAsset? _peekRaster((String, int?) key) {
+    if (!_canUseCpuRaster) return null;
+    final asset = _rasterSources.remove(key);
+    if (asset != null) _rasterSources[key] = asset;
+    return asset;
+  }
+
+  /// Reuses pictures compatible with the widget's current routing mode. / 复用与组件当前分流模式兼容的 Picture。
+  RustSvgPictureInfo? _peekForWidget(String source, int? color) {
+    final info = peek(source, currentColorArgb: color);
+    if (info == null ||
+        !_canUseCpuRaster ||
+        _gpuRouted[info] == true ||
+        !xvgReachesRasterThreshold(info.pathCount, info.pointCount)) {
+      return info;
+    }
+    return null;
+  }
+
+  /// Prepares a small image-free source within the cold-mount budget. / 在冷挂载预算内准备小型无图像源。
+  _StaticAsset _prepareWidgetSync(String source, int? color) {
+    final raster = _peekRaster((source, color));
+    if (raster != null) return raster;
+    final cached = _peekForWidget(source, color);
+    if (cached != null) return _vectorAsset(cached);
+    if (!_canUseCpuRaster) {
+      return _vectorAsset(getOrRender(source, currentColorArgb: color));
+    }
+    final watch = _startParseMissStopwatch();
+    final prepared = prepareSvg(
+      data: source,
+      currentColor: color,
+      minPaths: xvgRasterMinPaths,
+      minPoints: xvgRasterMinPoints,
+    );
+    final asset =
+        _rasterAsset((source, color), prepared) ??
+        _vectorAsset(
+          _publishWidgetPicture((
+            source,
+            color,
+          ), _recordScene(prepared.scene!, const [])),
+        );
+    _reportParseMiss(watch);
+    return asset;
+  }
+
+  /// Shares the native routing result among simultaneous widget mounts. / 同时挂载的组件共用原生分流结果。
+  Future<_StaticAsset> _prepareWidgetAsync(String source, int? color) {
+    if (!_canUseCpuRaster) {
+      return getOrRenderAsync(
+        source,
+        currentColorArgb: color,
+      ).then(_vectorAsset);
+    }
+    final key = (source, color);
+    final existing = _widgetLoads[key];
+    if (existing != null) return existing;
+    final task = _loadWidget(source, color);
+    _widgetLoads[key] = task;
+    task.then<void>(
+      (_) {
+        _widgetLoads.remove(key);
+      },
+      onError: (Object _, StackTrace _) {
+        _widgetLoads.remove(key);
+      },
+    );
+    return task;
+  }
+
+  /// Parses large sources off-isolate and records only the selected GPU scenes. / 在后台解析大源，仅录制选中的 GPU 场景。
+  Future<_StaticAsset> _loadWidget(String source, int? color) async {
+    final raster = _peekRaster((source, color));
+    if (raster != null) return raster;
+    final cached = _peekForWidget(source, color);
+    if (cached != null) return _vectorAsset(cached);
+    final watch = _startParseMissStopwatch();
+    final PreparedSvg prepared;
+    if (_stagesNativeInput(source)) {
+      prepared = await xvgPrepareLargeSvg(
+        source,
+        color,
+        xvgRasterMinPaths,
+        xvgRasterMinPoints,
+      );
+    } else if (_shouldParseAsync(source) || _dashPattern.hasMatch(source)) {
+      prepared = await prepareSvgAsync(
+        data: source,
+        currentColor: color,
+        minPaths: xvgRasterMinPaths,
+        minPoints: xvgRasterMinPoints,
+      );
+    } else {
+      prepared = prepareSvg(
+        data: source,
+        currentColor: color,
+        minPaths: xvgRasterMinPaths,
+        minPoints: xvgRasterMinPoints,
+      );
+    }
+    final asset =
+        _rasterAsset((source, color), prepared) ??
+        _vectorAsset(
+          _publishWidgetPicture((
+            source,
+            color,
+          ), await _recordDecodedScene(prepared.scene!)),
+        );
+    _reportParseMiss(watch);
+    return asset;
+  }
+
+  /// Publishes a parsed CPU source and releases the least recently used cache owner. / 发布 CPU 解析源并释放最久未用的缓存所有者。
+  _StaticAsset? _rasterAsset((String, int?) key, PreparedSvg prepared) {
+    final source = prepared.source;
+    if (source == null) return null;
+    final hit = _peekRaster(key);
+    if (hit != null) {
+      source.dispose();
+      return hit;
+    }
+    final _StaticAsset asset = (
+      picture: null,
+      raster: XvgRasterSourceLease(source),
+      size: Size(prepared.width, prepared.height),
+      pixelSnapRisk: prepared.pixelSnapRisk,
+      key: key,
+    );
+    _rasterSources[key] = asset;
+    if (_rasterSources.length > _rasterCapacity) {
+      _rasterSources.remove(_rasterSources.keys.first)!.raster!.evict();
+    }
+    return asset;
+  }
+
+  /// Records that a cached GPU picture was selected by the native router. / 标记缓存的 GPU Picture 已通过原生分流判定。
+  RustSvgPictureInfo _publishWidgetPicture(
+    (String, int?) key,
+    RustSvgPictureInfo info,
+  ) {
+    final result = _publish(key, info);
+    _gpuRouted[result] = true;
+    return result;
+  }
+
+  /// Reuses or publishes the async vector fallback for a rejected CPU size. / 复用或发布 CPU 尺寸被拒后的异步向量回退。
+  Future<RustSvgPictureInfo> _recoverVector(_StaticAsset asset) {
+    final key = asset.key!;
+    final cached = _touch(key);
+    if (cached != null) return Future.value(cached);
+    return _fallbackLoads.putIfAbsent(key, () async {
+      final tree = asset.raster!..retain();
+      try {
+        final scene = await tree.source.vector();
+        return _publish(key, await _recordDecodedScene(scene));
+      } finally {
+        tree.release();
+        _fallbackLoads.remove(key);
+      }
+    });
   }
 
   /// 仅测试使用：构造单张解码失败与录制异常的资源释放场景。
@@ -420,18 +640,18 @@ class RustXvgPictureCache {
     while (_entries.isNotEmpty && _entries.length > maximumSize) {
       _entries.remove(_entries.keys.first);
     }
-    // Keep both cached and in-flight pictures stable across probe completion. / 探针完成前后的缓存与在途 Picture 沿用同一份结果。
-    if (_pathMergeProbe == null &&
-        debugPathMergeOverride == null &&
-        _reachesPathThreshold(info)) {
-      _pathMergeProbe = _probePathMergeAfterFrame();
-    }
   }
 
   /// Clears the cache (used by tests / low-memory handlers).
   ///
   /// 清空缓存（供测试 / 低内存处理调用）。
-  void clear() => _entries.clear();
+  void clear() {
+    _entries.clear();
+    for (final asset in _rasterSources.values) {
+      asset.raster!.evict();
+    }
+    _rasterSources.clear();
+  }
 
   /// Number of pictures currently held. / 当前缓存的 picture 数量。
   ///
@@ -476,11 +696,7 @@ class RustXvgPictureCache {
   /// 遵循每个路径的 [SvgPath.strokeFirst]：为 true 时先描边后填充
   /// （`paint-order="stroke fill"`），否则按 SVG 默认的先填充后描边。
   RustSvgPictureInfo _render(String source, int? currentColorArgb) {
-    final scene = parseSvg(
-      data: source,
-      currentColor: currentColorArgb,
-      allowPathMerge: _allowPathMerge,
-    );
+    final scene = parseSvg(data: source, currentColor: currentColorArgb);
     // scene.images is expected empty on this sync path — callers that know a
     // source may embed <image> should use getOrRenderAsync instead. If it's
     // non-empty anyway (sync path hit unexpectedly), images are simply
@@ -512,6 +728,7 @@ class RustXvgPictureCache {
       final displayList = scene.displayList;
       final commands = displayList?.commands ?? const <SvgCommand>[];
       final clips = displayList?.clips ?? const <SvgClip>[];
+      final groupEffects = displayList?.groupEffects ?? const <SvgEffects>[];
       final imagesFirst =
           decodedImages.isNotEmpty && _needsImagesFirst(commands);
       if (imagesFirst) {
@@ -529,13 +746,15 @@ class RustXvgPictureCache {
         scene.paths,
         commands,
         clips: clips,
+        groupEffects: groupEffects,
         images: scene.images,
         decodedImages: imagesFirst ? const [] : decodedImages,
       );
       final picture = recorder.endRecording();
       final bounds = scene.contentBounds;
       var pointCount = 0;
-      var hasPixelSnapRisk = clips.isNotEmpty;
+      var hasPixelSnapRisk =
+          clips.isNotEmpty || groupEffects.any((effect) => effect.mask != null);
       // Same as autoR2Features in raster_cache_auto_r2_features.dart: every
       // x/y pair in scene.paths counts, including curve control points.
       // 沿用第二轮基准口径，主路径列表每个 x/y 坐标对计一点，包含曲线控制点。
@@ -585,7 +804,9 @@ class RustXvgPictureCache {
     var sawPath = false;
     var needsReorder = false;
     for (final command in commands) {
-      if (command.kind == _pushOpacity) return false;
+      if (command.kind == _pushOpacity || command.kind == _pushEffect) {
+        return false;
+      }
       if (command.kind == _drawPath) sawPath = true;
       if (command.kind == _drawImage && sawPath) needsReorder = true;
     }
@@ -598,6 +819,7 @@ class RustXvgPictureCache {
     List<SvgPath> paths,
     List<SvgCommand> commands, {
     List<SvgClip> clips = const [],
+    List<SvgEffects> groupEffects = const [],
     List<SvgImage> images = const [],
     List<ui.Image?> decodedImages = const [],
     bool nested = false,
@@ -646,6 +868,19 @@ class RustXvgPictureCache {
             if (index >= 0 && index < clips.length) {
               canvas.clipPath(_toUiClipPath(clips[index]));
             }
+          case _pushEffect:
+            final effect = groupEffects.elementAtOrNull(index);
+            if (effect != null) {
+              _beginEffects(canvas, effect.mask, effect.blur);
+              scopes.add(command);
+            }
+          case _popEffect:
+            final scope = scopes.lastOrNull;
+            if (scope?.kind == _pushEffect && scope!.index == index) {
+              scopes.removeLast();
+              final effect = groupEffects[index];
+              _endEffects(canvas, effect.mask, effect.blur);
+            }
           case _popOpacity:
             if (scopes.lastOrNull?.kind == _pushOpacity) {
               scopes.removeLast();
@@ -671,19 +906,7 @@ class RustXvgPictureCache {
 
   /// 绘制已解码的图片，使用完整仿射变换，并依次应用模糊和遮罩。
   void _paintImage(Canvas canvas, SvgImage image, ui.Image decoded) {
-    final blur = image.blur;
-    final mask = image.mask;
-    final needsSave = blur != null || mask != null;
-    if (needsSave) canvas.save();
-    final Rect? maskRect = mask == null
-        ? null
-        : Rect.fromLTWH(mask.x, mask.y, mask.width, mask.height);
-    if (mask != null) {
-      canvas
-        ..clipRect(maskRect!)
-        ..saveLayer(maskRect, Paint());
-    }
-    if (blur != null) _beginBlur(canvas, blur);
+    _beginEffects(canvas, image.mask, image.blur);
     canvas.save();
     canvas.transform(affineToMatrix4(image.matrix));
     canvas.drawImageRect(
@@ -693,10 +916,30 @@ class RustXvgPictureCache {
       Paint(),
     );
     canvas.restore();
+    _endEffects(canvas, image.mask, image.blur);
+  }
+
+  /// Opens a compositing scope for the owned mask and filter. / 为所属遮罩和滤镜打开合成边界。
+  void _beginEffects(Canvas canvas, SvgMask? mask, SvgBlur? blur) {
+    if (blur == null && mask == null) return;
+    canvas.save();
+    if (mask != null) {
+      final maskRect = Rect.fromLTWH(mask.x, mask.y, mask.width, mask.height);
+      canvas
+        ..clipRect(maskRect)
+        ..saveLayer(maskRect, Paint());
+    }
+    if (blur != null) _beginBlur(canvas, blur);
+  }
+
+  /// Applies group coverage to the completed drawing and closes the scope. / 对已合成内容应用遮罩并关闭边界。
+  void _endEffects(Canvas canvas, SvgMask? mask, SvgBlur? blur) {
+    if (blur == null && mask == null) return;
     if (blur != null) _endBlur(canvas, blur);
     if (mask != null) {
+      final maskRect = Rect.fromLTWH(mask.x, mask.y, mask.width, mask.height);
       canvas.saveLayer(maskRect, _maskCoveragePaint(mask.kind));
-      // 黑底让非预乘 RGB 包含内容 alpha，供亮度矩阵取覆盖度。
+      // The black backdrop includes source alpha in luminance coverage. / 黑底让亮度覆盖度同时包含内容透明度。
       if (mask.kind == 0) {
         canvas.drawColor(const Color(0xff000000), BlendMode.src);
       }
@@ -705,7 +948,7 @@ class RustXvgPictureCache {
         ..restore()
         ..restore();
     }
-    if (needsSave) canvas.restore();
+    canvas.restore();
   }
 
   /// Luminance coefficients used to turn a `<mask>`'s rendered content into
@@ -1168,14 +1411,12 @@ class RustXvgPictureCache {
 
 /// Renders a static SVG (no animation) through the Rust `usvg` parser.
 ///
-/// Parses [source] once via FFI, caches the resulting [ui.Picture], and
-/// replays it on every rebuild. Intended for SVGs without `<animate>`/CSS
-/// keyframes — see [Xvg] for the dispatch widget that picks this vs the
-/// animated renderer automatically.
+/// Parses [source] via FFI. Eligible native SVGs use a background CPU raster;
+/// the remaining documents use a cached [ui.Picture]. Use [Xvg] to detect
+/// animated documents and dispatch to the animated renderer.
 ///
-/// 通过 Rust `usvg` 解析器渲染静态（无动画）SVG。对 [source] 只过一次 FFI 解析，
-/// 缓存生成的 [ui.Picture]，此后每次重建直接重放。适用于不含 `<animate>`/CSS
-/// keyframes 的 SVG——需要自动判定走哪条渲染路径请用 [Xvg]。
+/// 通过 Rust `usvg` 解析器渲染静态（无动画）SVG。符合条件的原生图稿在后台 CPU
+/// 预渲染，其余使用缓存的 [ui.Picture]。用 [Xvg] 自动识别并分发动画图稿。
 ///
 /// This explicit Rust path skips `<text>`; use Xvg or AnimatedXvg for text.
 /// 此显式 Rust 路径跳过 `<text>`；含文字的源请用 Xvg 或 AnimatedXvg。
@@ -1184,7 +1425,7 @@ class RustXvgPictureCache {
 /// ```dart
 /// StaticXvg('<svg ...>...</svg>', width: 48, height: 48)
 /// ```
-class StaticXvg extends StatelessWidget {
+class StaticXvg extends StatefulWidget {
   /// Creates the Rust-backed static SVG renderer. / 创建 Rust 静态 SVG 渲染器。
   const StaticXvg(
     this.source, {
@@ -1251,9 +1492,76 @@ class StaticXvg extends StatelessWidget {
     caseSensitive: false,
   );
 
+  /// Retains a parsed raster source for the lifetime of the widget. / 在组件生命周期内保留预渲染解析源。
+  @override
+  State<StaticXvg> createState() => _StaticXvgState();
+}
+
+/// Coordinates the static mount and keeps raster scenes out of the Picture cache. / 协调静态挂载，并使预渲染源独立于 Picture 缓存。
+class _StaticXvgState extends State<StaticXvg> {
+  /// The native tree of the mounted SVG, if admitted for CPU rendering. / 已挂载并获准 CPU 渲染的原生解析树。
+  _StaticAsset? _raster;
+
+  /// Pending source resolution, reused across parent rebuilds. / 待完成的源解析，跨父组件重建复用。
+  Future<_StaticAsset>? _pending;
+
+  /// Retains a completed future's asset until its widget is built. / 保留已完成 Future 的资源直到组件构建。
+  XvgRasterSourceLease? _awaited;
+
+  /// Preserves the CPU presenter across loading wrappers and theme changes. / 跨加载包装层和主题切换保留 CPU 呈现组件。
+  GlobalKey? _presenter;
+
+  /// The same-tree vector fallback, allocated only if needed. / 仅在需要时生成的同树向量回退。
+  Future<RustSvgPictureInfo>? _fallback;
+
+  /// Invalidates the retained renderer input on a source or currentColor change. / 源或 currentColor 变化时使保留的渲染输入失效。
+  @override
+  void didUpdateWidget(StaticXvg oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.source != widget.source ||
+        oldWidget.theme?.currentColor != widget.theme?.currentColor) {
+      _pending = null;
+      _awaited?.release();
+      _awaited = null;
+      _fallback = null;
+    }
+  }
+
+  /// Releases mounted and completed-but-unbuilt leases. / 释放已挂载及已完成但尚未构建的租约。
+  @override
+  void dispose() {
+    _raster?.raster?.release();
+    _awaited?.release();
+    super.dispose();
+  }
+
+  /// Attaches a lease before a completed result waits for the next Flutter frame. / 结果等待 Flutter 下一帧前先领取租约。
+  Future<_StaticAsset> _track(Future<_StaticAsset> task) {
+    late final Future<_StaticAsset> future;
+    future = task.then((asset) {
+      if (mounted && identical(_pending, future)) {
+        _awaited = asset.raster?..retain();
+      }
+      return asset;
+    });
+    return _pending = future;
+  }
+
+  /// Resolves the native path while preserving the cold-mount budget for small SVGs. / 解析原生渲染路径，同时保留小 SVG 的冷挂载预算。
   @override
   Widget build(BuildContext context) {
-    final currentColorArgb = theme?.currentColor.toARGB32();
+    final source = widget.source;
+    final currentColorArgb = widget.theme?.currentColor.toARGB32();
+    final key = (source, currentColorArgb);
+    if (_raster case final raster?) {
+      if (raster.key == key) {
+        final pending = _pending;
+        return pending == null
+            ? _buildFromAsset(context, raster)
+            : _buildAsync(context, pending);
+      }
+    }
+    final cache = RustXvgPictureCache.instance;
     // "Cheap" is relative: a regex that finds no match has to scan the whole
     // source, and during a scroll every visible icon rebuilds repeatedly while
     // its picture is already cached. So the cache lookup goes first and the
@@ -1263,18 +1571,17 @@ class StaticXvg extends StatelessWidget {
     // "廉价"是相对的：匹配不到的正则必须扫完整个源，而滚动过程中每个可见图标
     // 会在 picture 已缓存的情况下反复重建。因此先查缓存，只有真正未命中才做
     // 嗅探（`LIB=micro` 实测：嗅探单图标 0.287us，取代它的查找 0.079us）。
-    final cached = RustXvgPictureCache.instance.peek(
-      source,
-      currentColorArgb: currentColorArgb,
-    );
-    if (cached != null) return _buildFromInfo(context, cached);
-    if (_shouldParseAsync(source) || _imagePattern.hasMatch(source)) {
+    if (_pending case final pending?) return _buildAsync(context, pending);
+    final cpu = cache._peekRaster(key);
+    if (cpu != null) return _buildFromAsset(context, cpu);
+    final cached = cache._peekForWidget(source, currentColorArgb);
+    if (cached != null) return _buildFromAsset(context, _vectorAsset(cached));
+    if (_shouldParseAsync(source) ||
+        StaticXvg._imagePattern.hasMatch(source) ||
+        (!kIsWeb && _dashPattern.hasMatch(source))) {
       return _buildAsync(
         context,
-        RustXvgPictureCache.instance.getOrRenderAsync(
-          source,
-          currentColorArgb: currentColorArgb,
-        ),
+        _track(cache._prepareWidgetAsync(source, currentColorArgb)),
       );
     }
     // A genuine cold miss with no embedded image: normally fully synchronous,
@@ -1291,14 +1598,13 @@ class StaticXvg extends StatelessWidget {
     }
     return _buildAsync(
       context,
-      budget.runDeferred(
-        () => RustXvgPictureCache.instance.getOrRender(
-          source,
-          currentColorArgb: currentColorArgb,
+      _track(
+        budget.runDeferred(
+          () => cache._prepareWidgetSync(source, currentColorArgb),
+          key: (source, currentColorArgb),
+          owner: context,
+          isActive: () => context.mounted,
         ),
-        key: (source, currentColorArgb),
-        owner: context,
-        isActive: () => context.mounted,
       ),
     );
   }
@@ -1314,19 +1620,18 @@ class StaticXvg extends StatelessWidget {
     int? currentColorArgb,
     ColdMountFrameBudget budget,
   ) {
-    final RustSvgPictureInfo info;
+    final _StaticAsset asset;
     try {
-      info = budget.runNow(
-        () => RustXvgPictureCache.instance.getOrRender(
-          source,
-          currentColorArgb: currentColorArgb,
+      asset = budget.runNow(
+        () => RustXvgPictureCache.instance._prepareWidgetSync(
+          widget.source,
+          currentColorArgb,
         ),
       );
     } catch (error, stackTrace) {
-      return errorBuilder?.call(context, error, stackTrace) ??
-          SizedBox(width: width, height: height);
+      return _buildError(context, error, stackTrace);
     }
-    return _buildFromInfo(context, info);
+    return _buildFromAsset(context, asset);
   }
 
   /// Shared async build path: waits on [future] behind a [FutureBuilder],
@@ -1339,26 +1644,93 @@ class StaticXvg extends StatelessWidget {
   /// 显示空白占位符，失败时用 [errorBuilder]（或同一占位符）。大源 worker
   /// 解析、`<image>` 内嵌解码路径与 [budget] 推迟的冷渲染都用它——等待的
   /// 形状相同，等待的原因不同。
-  Widget _buildAsync(BuildContext context, Future<RustSvgPictureInfo> future) {
-    return FutureBuilder<RustSvgPictureInfo>(
+  Widget _buildAsync(BuildContext context, Future<_StaticAsset> future) {
+    return FutureBuilder<_StaticAsset>(
       future: future,
       builder: (context, snapshot) {
-        if (snapshot.hasError) {
-          return errorBuilder?.call(
-                context,
-                snapshot.error!,
-                snapshot.stackTrace ?? StackTrace.empty,
-              ) ??
-              SizedBox(width: width, height: height);
+        final done = snapshot.connectionState == ConnectionState.done;
+        if (snapshot.hasError && (done || kIsWeb)) {
+          return _buildError(
+            context,
+            snapshot.error!,
+            snapshot.stackTrace ?? StackTrace.empty,
+          );
         }
-        if (!snapshot.hasData) {
-          // Simple loading placeholder while pending — no dedicated state
-          // machine per the task's scope.
-          // 等待期间的简单占位——按任务范围不做专门的状态机。
-          return SizedBox(width: width, height: height);
+        final asset = snapshot.data;
+        if (asset == null || (!done && asset.raster != null)) {
+          final previous = _raster;
+          if (previous != null) return _buildFromAsset(context, previous);
+          return _placeholder();
         }
-        return _buildFromInfo(context, snapshot.data!);
+        final child = _buildFromAsset(context, asset);
+        if (done) {
+          _awaited?.release();
+          _awaited = null;
+          if (asset.raster == null) _pending = null;
+        }
+        return child;
       },
+    );
+  }
+
+  /// Returns the loading space using the caller's requested dimensions. / 用调用方请求的尺寸保留加载空间。
+  Widget _placeholder() => SizedBox(
+    width: widget.width ?? _raster?.size.width,
+    height: widget.height ?? _raster?.size.height,
+  );
+
+  /// Preserves StaticXvg's error callback and default empty box. / 保持 StaticXvg 的错误回调和默认空盒。
+  Widget _buildError(BuildContext context, Object error, StackTrace stack) =>
+      widget.errorBuilder?.call(context, error, stack) ?? _placeholder();
+
+  /// Displays the chosen asset and keeps its native source for resizes. / 显示选中的渲染输入，并保留原生源以供尺寸更新。
+  Widget _buildFromAsset(BuildContext context, _StaticAsset asset) {
+    if (asset.picture case final picture?) {
+      _raster?.raster?.release();
+      _raster = null;
+      return _buildFromInfo(context, picture);
+    }
+    final source = asset.raster!;
+    if (!identical(_raster?.raster, source)) {
+      source.retain();
+      _raster?.raster?.release();
+      _raster = asset;
+      _fallback = null;
+    }
+    return XvgCpuRasterView(
+      key: _presenter ??= GlobalKey(),
+      source: source,
+      preferredSize: Size(
+        widget.width ?? asset.size.width,
+        widget.height ?? asset.size.height,
+      ),
+      intrinsicSize: asset.size,
+      fit: widget.fit,
+      alignment: widget.alignment.resolve(Directionality.maybeOf(context)),
+      colorFilter: widget.colorFilter,
+      pixelSnap: widget.pixelSnap,
+      pixelSnapRisk: asset.pixelSnapRisk,
+      fallback: (context) => FutureBuilder<RustSvgPictureInfo>(
+        future: _fallback ??= RustXvgPictureCache.instance._recoverVector(
+          asset,
+        ),
+        builder: (context, snapshot) {
+          if (snapshot.hasError) {
+            return _buildError(
+              context,
+              snapshot.error!,
+              snapshot.stackTrace ?? StackTrace.empty,
+            );
+          }
+          if (snapshot.data case final info?) {
+            return _buildFromInfo(context, info);
+          }
+          return SizedBox(
+            width: widget.width ?? asset.size.width,
+            height: widget.height ?? asset.size.height,
+          );
+        },
+      ),
     );
   }
 
@@ -1368,10 +1740,11 @@ class StaticXvg extends StatelessWidget {
   /// 拿到 [RustSvgPictureInfo] 之后共用的布局/绘制逻辑，无论它是同步拿到的
   /// 还是走某条异步路径拿到的。
   Widget _buildFromInfo(BuildContext context, RustSvgPictureInfo info) {
-    final resolved = alignment.resolve(Directionality.maybeOf(context));
+    final resolved = widget.alignment.resolve(Directionality.maybeOf(context));
+    final fit = widget.fit;
     final preferredSize = Size(
-      width ?? info.size.width,
-      height ?? info.size.height,
+      widget.width ?? info.size.width,
+      widget.height ?? info.size.height,
     );
 
     final painter = _RustPicturePainter(
@@ -1405,8 +1778,8 @@ class StaticXvg extends StatelessWidget {
     final candidate =
         policy != XvgRasterCacheOverride.disabled &&
         (policy == XvgRasterCacheOverride.enabled ||
-            _reachesPathThreshold(info));
-    final filter = colorFilter;
+            xvgReachesRasterThreshold(info.pathCount, info.pointCount));
+    final filter = widget.colorFilter;
     // A filter can color transparent pixels anywhere in the clipped viewport.
     // 滤镜可能给裁剪后视口内的任意透明像素着色。
     final Widget child;
@@ -1434,7 +1807,7 @@ class StaticXvg extends StatelessWidget {
     }
     return pixelSnapBoundary(
       child: child,
-      mode: pixelSnap,
+      mode: widget.pixelSnap,
       hasRisk: info.hasPixelSnapRisk,
       intrinsicSize: info.size,
       fit: fit,

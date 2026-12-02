@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/widgets.dart';
+import 'package:xvg/src/rust/api/raster.dart';
 import 'package:xvg/src/rust/api/svg.dart';
 import 'package:xvg/src/rust/frb_generated.native.dart' show RustLibApi;
 import 'package:xvg/src/xvg_raster_cache.dart';
@@ -18,11 +19,22 @@ class _SceneApi implements RustLibApi {
 
   /// 返回测试组装的场景。
   @override
-  SvgScene crateApiSvgParseSvgWithMergePolicy({
+  SvgScene crateApiSvgParseSvg({required String data, int? currentColor}) =>
+      scene;
+
+  /// Fakes native routing while returning the same malformed replay fixture. / 模拟原生分流并返回同一份异常重放夹具。
+  @override
+  PreparedSvg crateApiSvgPrepareSvg({
     required String data,
     int? currentColor,
-    bool allowPathMerge = false,
-  }) => scene;
+    required int minPaths,
+    required int minPoints,
+  }) => PreparedSvg(
+    width: scene.width,
+    height: scene.height,
+    pixelSnapRisk: false,
+    scene: scene,
+  );
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -163,6 +175,7 @@ void main() {
           paths: original.paths,
           images: original.images,
           displayList: SvgDisplayList(
+            groupEffects: const [],
             clips: original.displayList!.clips,
             commands: [
               _command(popOpacity),

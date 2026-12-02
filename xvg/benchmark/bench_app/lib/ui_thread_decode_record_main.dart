@@ -120,7 +120,7 @@ class _MeasuredHandler extends BaseHandler {
     final trace = active;
     if (trace == null ||
         task.constMeta.debugName !=
-            'parse_svg_async_with_merge_policy(dart_style=parseSvgAsync)') {
+            'parse_svg_async(dart_style=parseSvgAsync)') {
       return super.executeNormal(task);
     }
     trace.dispatch = 'worker';
@@ -145,7 +145,7 @@ class _MeasuredHandler extends BaseHandler {
     final trace = active;
     if (trace == null ||
         task.constMeta.debugName !=
-            'parse_svg_with_merge_policy(dart_style=parseSvg)') {
+            'parse_svg(dart_style=parseSvg)') {
       return super.executeSync(task);
     }
     trace.dispatch = 'sync';
@@ -230,9 +230,6 @@ class _BenchState extends State<_Bench> {
 
   /// Measures the displayed artwork layer. / 测量实际显示的图稿图层。
   bool get _displayedPixels => widget.plan['displayed_pixels'] == true;
-
-  /// Runs only cold recording, whole-image snapshots and pixel comparison. / 只运行冷录制、整图快照和像素对比。
-  bool get _quickMerge => widget.plan['quick_merge'] == true;
 
   /// Observation window long enough for queued tiles to finish. / 留出足够时间让排队的纹理块生成完。
   Duration get _tileWindow =>
@@ -327,7 +324,7 @@ class _BenchState extends State<_Bench> {
     bool jump = false,
     bool tiled = false,
   }) async {
-    if (!_quickMerge) await Future<void>.delayed(_spinnerWindow);
+    await Future<void>.delayed(_spinnerWindow);
     final trace = _Trace();
     final shown = Completer<void>();
     void observeArt(Duration _) {
@@ -511,10 +508,8 @@ class _BenchState extends State<_Bench> {
           results.add(trace.finish(id, trial, source.length));
         }
       }
-      if (!_quickMerge) {
-        setState(() => _spinner = true);
-        await Future<void>.delayed(const Duration(milliseconds: 700));
-      }
+      setState(() => _spinner = true);
+      await Future<void>.delayed(const Duration(milliseconds: 700));
       for (final id in samples) {
         step = 'scenario $id';
         status.writeAsStringSync(step);
@@ -527,7 +522,7 @@ class _BenchState extends State<_Bench> {
           });
         }
       }
-      if (!_quickMerge) setState(() => _spinner = false);
+      setState(() => _spinner = false);
       if (_displayedPixels) {
         for (final id in samples) {
           step = 'pixels $id';
@@ -535,7 +530,7 @@ class _BenchState extends State<_Bench> {
           pixelSizes[id] = await _captureDisplayed(id, view.devicePixelRatio);
         }
       }
-      if (_displayedPixels && !_quickMerge) {
+      if (_displayedPixels) {
         step = 'icons';
         status.writeAsStringSync(step);
         iconScroll = await _icons();

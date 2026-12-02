@@ -38,8 +38,8 @@ class _ParseHandler extends BaseHandler {
   /// 转发同步调用并计数。
   @override
   S executeSync<S, E extends Object, W>(SyncTask<S, E, W> task) {
-    if (task.constMeta.debugName ==
-        'parse_svg_with_merge_policy(dart_style=parseSvg)') {
+    if (task.constMeta.debugName == 'parse_svg(dart_style=parseSvg)' ||
+        task.constMeta.debugName == 'prepare_svg(dart_style=prepareSvg)') {
       syncCalls++;
     }
     return super.executeSync(task);
@@ -50,7 +50,9 @@ class _ParseHandler extends BaseHandler {
   Future<S> executeNormal<S, E extends Object>(NormalTask<S, E> task) {
     final future = super.executeNormal(task);
     if (task.constMeta.debugName ==
-        'parse_svg_async_with_merge_policy(dart_style=parseSvgAsync)') {
+            'parse_svg_async(dart_style=parseSvgAsync)' ||
+        task.constMeta.debugName ==
+            'prepare_svg_async(dart_style=prepareSvgAsync)') {
       asyncCalls++;
       lastAsync = future;
     }
@@ -88,7 +90,10 @@ void main() {
     of: find.byType(StaticXvg),
     matching: find.byType(CustomPaint),
   );
-  final futureBuilder = find.byType(FutureBuilder<RustSvgPictureInfo>);
+  final futureBuilder = find.descendant(
+    of: find.byType(StaticXvg),
+    matching: find.byWidgetPredicate((widget) => widget is FutureBuilder),
+  );
   final svgSize = Size.square(_svgSide.toDouble());
 
   // 原生库缺失或 ABI 过期应让本组失败，避免静默空跑。
@@ -213,6 +218,34 @@ void main() {
       expect(reports, 2);
     },
   );
+
+  test('late worker returns the sync picture and disposes its own', () async {
+    final source = _svgOfLength(staticSvgAsyncParseThreshold + 1);
+    final created = <ui.Picture>[];
+    final disposed = <ui.Picture>[];
+    final previousCreate = ui.Picture.onCreate;
+    final previousDispose = ui.Picture.onDispose;
+    ui.Picture.onCreate = created.add;
+    ui.Picture.onDispose = disposed.add;
+    try {
+      final pending = cache.getOrRenderAsync(source);
+      expect(cache.peek(source), isNull);
+      expect(created, isEmpty);
+      final sync = cache.getOrRender(source);
+      expect(created, [sync.picture]);
+      expect(await pending, same(sync));
+      expect(cache.peek(source), same(sync));
+      expect(created, hasLength(2));
+      expect(disposed, [created.last]);
+    } finally {
+      ui.Picture.onCreate = previousCreate;
+      ui.Picture.onDispose = previousDispose;
+      cache.clear();
+      for (final picture in created.where((p) => !disposed.contains(p))) {
+        picture.dispose();
+      }
+    }
+  });
 
   testWidgets(
     'threshold is inclusive and a cached large SVG paints immediately',

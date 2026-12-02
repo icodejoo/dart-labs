@@ -207,7 +207,7 @@ class SvgDocument {
 /// 子元素——具体支持范围见 [SvgNodeKind]、[SmilAnimation] 与
 /// [SmilTransformAnimation]。无法识别的元素会被跳过（不遍历其子节点），使
 /// 不支持的结构表现为"不可见"而非"渲染错误"。
-SvgDocument parseAnimatedSvgDocument(String source) {
+SvgDocument parseAnimatedSvgDocument(String source, {String? languageKey}) {
   final document = XmlDocument.parse(source);
   final svgElement = document.rootElement;
 
@@ -233,6 +233,7 @@ SvgDocument parseAnimatedSvgDocument(String source) {
       : parseCssStylesheet(styleBlocks.join('\n'));
   final context = _ParseContext(
     elementsById: elementsById,
+    languages: (languageKey ?? animatedSvgLanguageKey()).split(','),
     cssKeyframes: sheet?.keyframes ?? const {},
     cssIndex: sheet == null || sheet.rules.isEmpty ? null : CssRuleIndex(sheet),
   );
@@ -952,6 +953,7 @@ class _ParseContext {
   /// 创建单次解析上下文。
   _ParseContext({
     required this.elementsById,
+    required this.languages,
     required this.cssKeyframes,
     this.cssIndex,
   });
@@ -968,6 +970,9 @@ class _ParseContext {
   /// 按需复用元素适配器，缓存只在解析期存活。
   _XmlCssElement cssElement(XmlElement element) =>
       (cssElements ??= {})[element] ??= _XmlCssElement(element, this);
+
+  /// Normalized language preferences for conditional processing. / 条件处理使用的归一化语言偏好。
+  final List<String> languages;
 
   final Map<String, XmlElement> elementsById;
   final List<SmilTimed> animations = <SmilTimed>[];
@@ -1066,7 +1071,8 @@ SvgNode _parseElement(
     final renderable =
         localName == _useTag || _tagToKind.containsKey(localName);
     if (renderable &&
-        (selectedBranch || !_matchesConditionalProcessing(child))) {
+        (selectedBranch ||
+            !_matchesConditionalProcessing(child, context.languages))) {
       continue;
     }
     if (renderable && tag == 'switch') selectedBranch = true;
@@ -1209,16 +1215,20 @@ String _collapseText(String value) => value.replaceAll(_textWhitespace, ' ');
 /// SVG image conditional extension supported by Edge. / Edge 在 SVG 图片中支持的条件扩展。
 const _xhtmlExtension = 'http://www.w3.org/1999/xhtml';
 
+/// Snapshots the caller's language preferences for parsing and caching. / 为解析和缓存获取调用方的语言偏好快照。
+String animatedSvgLanguageKey() {
+  final locales = ui.PlatformDispatcher.instance.locales;
+  return locales.isEmpty
+      ? 'en'
+      : locales.map((locale) => locale.toLanguageTag().toLowerCase()).join(',');
+}
+
 /// Evaluates the SVG image conditional processing attributes. / 求值 SVG 图片的条件处理属性。
-bool _matchesConditionalProcessing(XmlElement element) {
+bool _matchesConditionalProcessing(XmlElement element, List<String> languages) {
   final extensions = element.getAttribute('requiredExtensions');
   if (extensions != null && extensions.trim() != _xhtmlExtension) return false;
   final raw = element.getAttribute('systemLanguage');
   if (raw == null) return true;
-  final locales = ui.PlatformDispatcher.instance.locales;
-  final languages = locales.isEmpty
-      ? const ['en']
-      : locales.map((locale) => locale.toLanguageTag().toLowerCase());
   return raw
       .toLowerCase()
       .split(',')
@@ -1785,7 +1795,10 @@ SvgNode? _resolveUse(XmlElement useElement, _ParseContext context) {
   final target = context.elementsById[id];
   if (target == null) return null; // dangling reference: render nothing
   final targetKind = _useTargetKind(target);
-  if (targetKind == null || !_matchesConditionalProcessing(target)) return null;
+  if (targetKind == null ||
+      !_matchesConditionalProcessing(target, context.languages)) {
+    return null;
+  }
   final targetTag = target.name.local;
   final dynamicPlacement = ['x', 'y'].any((axis) {
     final value = attributes[axis];

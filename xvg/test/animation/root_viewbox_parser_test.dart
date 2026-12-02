@@ -202,6 +202,14 @@ class _RootAuditCanvas implements Canvas {
   /// Last viewport clip. / 最近的视口裁剪。
   Rect? clip;
 
+  /// Supplies the initial save depth for the root-only audit. / 为根视口审计提供初始保存深度。
+  @override
+  int getSaveCount() => 1;
+
+  /// Ignores restoration in this geometry-only audit. / 仅审计几何时忽略恢复操作。
+  @override
+  void restoreToCount(int count) {}
+
   /// Records viewport clipping. / 记录视口裁剪。
   @override
   void clipRect(

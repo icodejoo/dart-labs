@@ -1,5 +1,6 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/widgets.dart';
@@ -139,7 +140,7 @@ Widget _scene({
   bool dispatch = false,
   XvgPixelSnap pixelSnap = XvgPixelSnap.auto,
 }) {
-  debugXvgRasterCacheOverride = cache;
+  debugXvgRasterCacheOverride = cache ?? XvgRasterCacheOverride.automaticGpu;
   final child = dispatch
       ? Xvg.string(
           source,
@@ -312,7 +313,7 @@ void main() {
     late List<(int, int)> requests;
 
     setUp(() {
-      debugXvgRasterCacheOverride = null;
+      debugXvgRasterCacheOverride = XvgRasterCacheOverride.automaticGpu;
       requests = [];
       debugXvgRasterRequest = (started, width, height) {
         if (started) requests.add((width, height));
@@ -326,7 +327,7 @@ void main() {
       await tester.pumpWidget(_automaticArt(_phaseArt));
       final vector = await _capture(tester);
 
-      debugXvgRasterCacheOverride = null;
+      debugXvgRasterCacheOverride = XvgRasterCacheOverride.automaticGpu;
       await tester.pumpWidget(_automaticArt(_phaseArt));
       expect(requests, [(100, 100)]);
       expect(XvgRasterCache.tileCount, 1);
@@ -348,7 +349,7 @@ void main() {
       );
       final vector4 = await _capture(tester);
 
-      debugXvgRasterCacheOverride = null;
+      debugXvgRasterCacheOverride = XvgRasterCacheOverride.automaticGpu;
       await tester.pumpWidget(_automaticArt(_phaseArt, offset: offset));
       expect(requests, [(101, 101)]);
       expect(await _capture(tester), vector1);
@@ -428,6 +429,60 @@ void main() {
       await tester.pump(const Duration(milliseconds: 150));
       expect(requests, [(100, 100), (150, 150), (300, 300)]);
     });
+
+    testWidgets('a single generation budget admits the settled zoom grid', (
+      tester,
+    ) async {
+      _screen(tester);
+      XvgRasterCache.byteBudget = 200 * 200 * 4;
+      final source = _complexArt();
+      await tester.pumpWidget(_automaticArt(source));
+      expect(requests, [(100, 100)]);
+      final previous = XvgRasterCache.disposedTileCount;
+      await tester.pumpWidget(_automaticArt(source, scale: 2));
+      await tester.pump(_gridSettleTime);
+      expect(requests, [(100, 100), (200, 200)]);
+      expect(XvgRasterCache.bytesUsed, XvgRasterCache.byteBudget);
+      expect(XvgRasterCache.disposedTileCount, greaterThan(previous));
+    });
+
+    testWidgets(
+      'contain preview keeps the artwork centered in a wider layout',
+      (tester) async {
+        _screen(tester);
+        final source = _complexArt();
+        Widget scene(double width) => Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: StaticXvg(
+              source,
+              width: width,
+              height: 100,
+              fit: BoxFit.contain,
+            ),
+          ),
+        );
+        await tester.pumpWidget(scene(100));
+        await tester.pumpWidget(scene(200));
+        expect(requests, [(100, 100)]);
+        final render = tester.renderObject(find.byType(XvgRasterPaint));
+        final picture = debugXvgRasterScreenPicture(render)!;
+        final bytes = (await tester.runAsync(() async {
+          final image = await picture.toImage(_width, 100);
+          try {
+            return (await image.toByteData(format: ui.ImageByteFormat.rawRgba))!
+                .buffer
+                .asUint8List();
+          } finally {
+            image.dispose();
+          }
+        }))!;
+        expect(_pixel(bytes, 15, 50), 0);
+        expect(_pixel(bytes, 100, 50), _tint.toARGB32());
+        expect(_pixel(bytes, 185, 50), 0);
+      },
+    );
 
     testWidgets('keeps an existing image under an unsupported matrix', (
       tester,
@@ -656,6 +711,60 @@ void main() {
     expect(_pixel(await _capture(tester), 100, 100), _tint.toARGB32());
   });
 
+  testWidgets(
+    'independent scroll subtree capture includes uncached offscreen pixels',
+    (tester) async {
+      _screen(tester);
+      final key = GlobalKey();
+      const height = 2400;
+      const width = 100;
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: width.toDouble(),
+              height: 120,
+              child: SingleChildScrollView(
+                child: RepaintBoundary(
+                  key: key,
+                  child: StaticXvg(
+                    _flat,
+                    width: width.toDouble(),
+                    height: height.toDouble(),
+                    fit: BoxFit.fill,
+                    theme: XvgTheme(currentColor: _tint),
+                    pixelSnap: XvgPixelSnap.never,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await _waitTiles(tester, 1);
+      final render =
+          key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      final bottom = await tester.runAsync(() async {
+        final image = await render.toImage();
+        try {
+          final bytes = (await image.toByteData(
+            format: ui.ImageByteFormat.rawRgba,
+          ))!;
+          return bytes.getUint32(
+            ((height - 10) * width + 50) * _rgbaBytesPerPixel,
+          );
+        } finally {
+          image.dispose();
+        }
+      });
+      final argb = _tint.toARGB32();
+      expect(bottom, ((argb << 8) & 0xffffffff) | (argb >>> 24));
+      expect(XvgRasterCache.tileCount, 1);
+    },
+  );
+
   testWidgets('a whole texture preserves subpixel overflow clipping', (
     tester,
   ) async {
@@ -836,7 +945,7 @@ void main() {
       .5,
       96,
     ]);
-    Widget artwork(XvgRasterCacheOverride? mode, ColorFilter filter) {
+    Widget artwork(XvgRasterCacheOverride mode, ColorFilter filter) {
       debugXvgRasterCacheOverride = mode;
       return _automaticArt(
         source,
@@ -854,7 +963,9 @@ void main() {
     ]) {
       await tester.pumpWidget(artwork(XvgRasterCacheOverride.disabled, filter));
       final vector = await _capture(tester);
-      await tester.pumpWidget(artwork(null, filter));
+      await tester.pumpWidget(
+        artwork(XvgRasterCacheOverride.automaticGpu, filter),
+      );
       await _waitTiles(tester, 1);
       expect(debugXvgRasterTilesReady, isTrue);
       final cached = await _capture(tester);
@@ -993,7 +1104,9 @@ void main() {
   });
 
   group('automatic cache', () {
-    setUp(() => debugXvgRasterCacheOverride = null);
+    setUp(
+      () => debugXvgRasterCacheOverride = XvgRasterCacheOverride.automaticGpu,
+    );
 
     testWidgets('admits a complex illustration in its first composition', (
       tester,
@@ -1049,7 +1162,7 @@ void main() {
       debugXvgRasterCacheOverride = XvgRasterCacheOverride.disabled;
       await tester.pumpWidget(scene);
       final vector = await _capture(tester);
-      debugXvgRasterCacheOverride = null;
+      debugXvgRasterCacheOverride = XvgRasterCacheOverride.automaticGpu;
       await tester.pumpWidget(
         _automaticArt(source, extent: extent, snap: XvgPixelSnap.never),
       );

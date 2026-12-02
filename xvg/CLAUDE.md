@@ -11,7 +11,7 @@
 打造一个**高性能、同时支持静态与动画的 Flutter SVG 库**,目标是替换 `flutter_svg` + `iconify_flutter`。
 
 - 解析底层用 **Rust**(经 flutter_rust_bridge / cargokit 集成)。
-- 渲染交给 **Flutter 自身的 GPU 管线**(`ui.Picture` / Canvas / Impeller),**不引入 CPU 光栅器**。
+- 渲染默认交给 **Flutter 自身的 GPU 管线**(`ui.Picture` / Canvas / Impeller)。**例外(2026-12-02)**:原生平台的复杂静态 SVG 改由 Rust 后台线程用 resvg CPU 预渲染,依据和范围见 `doc/adr/0001-cpu-prerender-complex-static.md`。
 - 动画能力(SMIL + CSS)是本库的核心差异点和存在理由。
 - **定位扩展(2026-11-03)**:在图标之外,兼容 SVGator **CSS 导出**的装饰性动画;**不支持 SVGator JS 导出**。评估、证据与决策见 `doc/svgator-positioning.md`。
 
@@ -25,7 +25,7 @@
 | 代号 | 对象 | 定位 | 我们怎么用 |
 |---|---|---|---|
 | **U** | `usvg`(crates.io) | 成熟的**静态** SVG 解析/简化器:shape→绝对路径、解析 use/switch/marker、base64 图片、全部 filter 类型 | **静态解析直接采用** |
-| **R** | `resvg` | 在 U 之上的 **CPU(tiny-skia)光栅器** | **不采用**:无动画、CPU 渲染比 Flutter GPU 慢、体积 +~0.5MB(实测 1.13MB→1.63MB) |
+| **R** | `resvg` | 在 U 之上的 **CPU(tiny-skia)光栅器** | **只用于原生平台复杂静态 SVG 的预渲染**(2026-12-02 起,关掉全部可选 feature,arm64 约 +179KB):主线程不卡优先于首显速度,见 `doc/adr/0001-cpu-prerender-complex-static.md`;无动画,不用于动画路径 |
 | **svg-rs** | `github.com/ginokent/svg-rs` | 零依赖 Rust **SMIL 求值器**(给定 t 返回属性值),支持 `<animate>`/`<set>`/`<animateTransform>` | **动画的 SMIL 参考实现**;但它无 CSS 动画、无 filter/mask/text、成熟度低,不直接依赖 |
 | **F** | `full_svg_flutter` fork,位于 `E:\workspaces\bingo\packages\full_svg_flutter` | Dart 动画渲染器:SMIL + CSS `@keyframes` + path morph + filter;已剥离 quickjs;已加静态快路径(缓存 `ui.Picture`) | **仅作性能对比的基准实现**,**不进入 `lib/`**;动画语义参考它的思路,但要写原创代码 |
 
@@ -79,7 +79,7 @@
 ## 架构决策(定论)
 
 1. **按资产切分,而非按阶段切分**:
-   - **静态 SVG** → U(Rust)解析 → 显示列表 → 过 FFI → Dart 建 `ui.Picture` 缓存 → Flutter GPU。
+   - **静态 SVG** → U(Rust)解析 → 显示列表 → 过 FFI → Dart 建 `ui.Picture` 缓存 → Flutter GPU。原生平台的复杂静态 SVG 例外:Rust 后台线程用 resvg 预渲染成位图,Flutter 只显示(见 ADR 0001)。
    - **动画 SVG** → 保留动画的解析器(F,或将来 Rust 自研,参考 svg-rs)→ 每帧在 Dart 采样 → Flutter GPU。
    - 原因:**usvg 会丢弃 `<animate>` 并展平树**,打断 SMIL 的 id 绑定,所以动画解析无法复用 usvg。
 
@@ -87,7 +87,7 @@
    - 解析 + 建时间线(一次性)→ **Rust 可做**。
    - 每帧采样/插值/path morph(每帧)→ **默认 Dart**;仅当压测证明是瓶颈且重到能盖过 FFI 成本才下沉 Rust。
    - 显示列表 → `ui.Picture`(每帧)→ **Dart**(dart:ui)。
-   - 光栅化 → **Flutter GPU,Rust 永不参与**。
+   - 光栅化 → **Flutter GPU**;唯一例外是原生平台复杂静态 SVG 的 CPU 预渲染(ADR 0001),动画路径 Rust 永不参与。
 
 3. **起步策略**:Rust 只打**静态解析**这场硬仗;**动画整条先留 Dart**(原创实现)。先实测"多动画并发"是否为瓶颈,再决定是否把"解析+时间线"甚至"每帧采样"下沉 Rust。
 
@@ -115,6 +115,7 @@ Rust 1.96 / flutter_rust_bridge 2.13 / Flutter 3.47 / Dart 3.13 / Android NDK 28
 | `doc/size-optimization-history.md` | 体积优化每一项改动的**完整调研过程**(动机、前提确认、实测数据、方法学局限) | 想知道"当初为什么这么决定"时 |
 | `doc/SIZE_OPTIMIZATION.md` | 体积优化**结论速查表**:已落地/候选/已排除三张表 + 验证方法论 | 讨论瘦身方向前先查这份,别重复调研 |
 | `doc/PRECOMPILED_MIGRATION_PLAN.md` | 预编译产物(prebuilt .so/.dll)迁移方案 | 涉及预编译分发、CI 构建产物相关改动时 |
+| `doc/adr/0001-cpu-prerender-complex-static.md` | 为什么原生平台复杂静态 SVG 改用 resvg CPU 预渲染、怎么接、删了哪些 GPU 侧优化 | 改 CPU 预渲染、分流门槛、路径合并或位图缓存前 |
 | `doc/svgator-positioning.md` | SVGator 定位评估、证据与决策:为什么选"SMIL + CSS 导出"、JS 导出为什么不支持、差距清单(动画语义/渲染能力/运行时)、R1/R2 渲染层方案 | 讨论 CSS/SVGator 支持范围、要不要支持 JS 导出、规划插画级渲染能力时 |
 | `doc/animation-controller-design.md` | 动画播放控制设计(A+B:自研 `XvgAnimationController` + Flutter `Animation` 适配)、回调/事件/时间轴缩放语义、`SvgImageProvider` 时钟评审与分期 | 动手做控制器、回调、seek/倒放/片段,或改 `SvgImageProvider` 动画调度前 |
 | `README.md` | pub.dev 包主页展示内容(根目录强制位置,不要移动) | 面向库使用者 |

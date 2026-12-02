@@ -178,8 +178,12 @@ class AnimatedSvgPainter extends CustomPainter {
       ? null
       : (Paint()..color = backgroundColor!);
 
+  /// Paints one frame with a fresh drawing scope. / 在全新的绘制状态下绘制一帧。
   @override
   void paint(Canvas canvas, Size size) {
+    _userViewport = _rootUserViewport;
+    _activeMasks.clear();
+    _activeClips.clear();
     if (size.isEmpty || intrinsicSize.isEmpty) return;
     final viewport = svgPaintViewport(intrinsicSize, size, fit, alignment);
     final sx = viewport.width / intrinsicSize.width;
@@ -187,18 +191,22 @@ class AnimatedSvgPainter extends CustomPainter {
 
     // The outer clip also bounds offscreen targets for masks and blur.
     // 外层裁剪也限制遮罩和模糊的离屏目标尺寸。
-    canvas
-      ..save()
-      ..clipRect(viewport.intersect(Offset.zero & size), doAntiAlias: false);
-    final background = _backgroundPaint;
-    if (background != null) canvas.drawRect(viewport, background);
-    canvas
-      ..translate(viewport.left, viewport.top)
-      ..scale(sx, sy);
-    final rootMatrix = _rootViewBoxMatrix;
-    if (rootMatrix != null) canvas.transform(rootMatrix);
-    _paintNode(canvas, root, ResolvedStyle.initial);
-    canvas.restore();
+    final saves = canvas.getSaveCount();
+    try {
+      canvas
+        ..save()
+        ..clipRect(viewport.intersect(Offset.zero & size), doAntiAlias: false);
+      final background = _backgroundPaint;
+      if (background != null) canvas.drawRect(viewport, background);
+      canvas
+        ..translate(viewport.left, viewport.top)
+        ..scale(sx, sy);
+      final rootMatrix = _rootViewBoxMatrix;
+      if (rootMatrix != null) canvas.transform(rootMatrix);
+      _paintNode(canvas, root, ResolvedStyle.initial);
+    } finally {
+      canvas.restoreToCount(saves);
+    }
   }
 
   /// Current SVG viewport in user units. / 当前 SVG 视口的用户坐标尺寸。
@@ -565,10 +573,15 @@ class AnimatedSvgPainter extends CustomPainter {
         maskDef != null &&
         (maskDef.attributes['maskUnits'] != _userSpaceOnUse ||
             maskDef.attributes['maskContentUnits'] == _objectBoundingBox);
-    final bounds = clipUsesBounds || maskUsesBounds
-        ? _objectBounds(node, effectiveAttributes, style)
-        : Rect.zero;
-    final maskRegion = maskDef == null ? null : _maskRegion(maskDef, bounds);
+    final needsBounds = clipUsesBounds || maskUsesBounds;
+    final (bounds, maskRegion) = maskDef == null
+        ? (
+            needsBounds
+                ? _objectBounds(node, effectiveAttributes, style)
+                : Rect.zero,
+            null,
+          )
+        : _maskGeometry(node, maskDef, effectiveAttributes, style, needsBounds);
     if (maskRegion != null && maskRegion.isEmpty) return;
     final maskContentBox =
         maskDef?.attributes['maskContentUnits'] == _objectBoundingBox
@@ -627,9 +640,12 @@ class AnimatedSvgPainter extends CustomPainter {
       final asClip = approximateMasks();
       if (asClip && _maskIsClipEligible(maskDef)) {
         final viewport = _userViewport;
-        if (maskContentBox != null) _userViewport = const Size.square(1);
-        maskClip = _resolveMaskClipPath(maskDef, time);
-        _userViewport = viewport;
+        try {
+          if (maskContentBox != null) _userViewport = const Size.square(1);
+          maskClip = _resolveMaskClipPath(maskDef, time);
+        } finally {
+          _userViewport = viewport;
+        }
         if (maskContentBox != null) {
           maskClip = _mapToBounds(maskClip, maskContentBox);
         }
@@ -869,27 +885,30 @@ class AnimatedSvgPainter extends CustomPainter {
   /// `canvas.saveLayer(null, Paint())` 开启的 mask 机制的后半段。
   void _applyMaskLayer(Canvas canvas, SvgNode maskDef, Rect? contentBox) {
     _activeMasks.add(maskDef);
-    final alpha = _isAlphaMask(maskDef);
-    canvas.saveLayer(null, _maskCoveragePaint(alpha));
-    // Flatten luminance content over black so unpremultiplied RGB includes
-    // its alpha before the matrix reads it, matching the static renderer.
-    // 亮度内容先合成到黑底，使矩阵读取的非预乘 RGB 包含内容 alpha，与静态路径一致。
-    if (!alpha) canvas.drawColor(const Color(0xff000000), BlendMode.src);
-    // 当前画布已位于被遮罩节点自己的坐标系（含其自身 transform）。
-    canvas.save();
     final viewport = _userViewport;
-    if (contentBox != null) {
-      canvas.translate(contentBox.left, contentBox.top);
-      canvas.scale(contentBox.width, contentBox.height);
-      _userViewport = const Size.square(1);
+    try {
+      final alpha = _isAlphaMask(maskDef);
+      canvas.saveLayer(null, _maskCoveragePaint(alpha));
+      // Flatten luminance content over black so unpremultiplied RGB includes
+      // its alpha before the matrix reads it, matching the static renderer.
+      // 亮度内容先合成到黑底，使矩阵读取的非预乘 RGB 包含内容 alpha，与静态路径一致。
+      if (!alpha) canvas.drawColor(const Color(0xff000000), BlendMode.src);
+      // 当前画布已位于被遮罩节点自己的坐标系（含其自身 transform）。
+      canvas.save();
+      if (contentBox != null) {
+        canvas.translate(contentBox.left, contentBox.top);
+        canvas.scale(contentBox.width, contentBox.height);
+        _userViewport = const Size.square(1);
+      }
+      _paintNode(canvas, maskDef, ResolvedStyle.initial, nested: true);
+      canvas
+        ..restore()
+        ..restore()
+        ..restore();
+    } finally {
+      _userViewport = viewport;
+      _activeMasks.remove(maskDef);
     }
-    _paintNode(canvas, maskDef, ResolvedStyle.initial, nested: true);
-    _userViewport = viewport;
-    _activeMasks.remove(maskDef);
-    canvas
-      ..restore()
-      ..restore()
-      ..restore();
   }
 
   /// In-progress masks used to bound nested references. / 用于阻断嵌套引用环的绘制中遮罩。
@@ -897,6 +916,57 @@ class AnimatedSvgPainter extends CustomPainter {
 
   /// Current clip reference chain used to detect cycles. / 用于检测引用环的裁剪链。
   final _activeClips = <SvgNode>{};
+
+  /// Mask geometry entries owned by this painter. / 本画笔持有的遮罩几何缓存。
+  final _maskGeometries = <SvgNode, _MaskGeometry>{};
+
+  /// Reports geometry cache misses in debug tests and benchmarks. / 在调试测试及基准中记录遮罩几何未命中次数。
+  @visibleForTesting
+  int debugMaskGeometryComputations = 0;
+
+  /// Returns mask bounds and region for the current sampled inputs. / 返回当前采样输入的遮罩边界与区域。
+  (Rect, Rect) _maskGeometry(
+    SvgNode node,
+    SvgNode mask,
+    Map<String, String> attributes,
+    ResolvedStyle style,
+    bool needsBounds,
+  ) {
+    final entry = _maskGeometries.putIfAbsent(
+      node,
+      () => _MaskGeometry(node, mask, needsBounds),
+    );
+    final key = (
+      _userViewport,
+      style.fontSize,
+      style.fontFamily,
+      style.textAnchor,
+    );
+    if (entry.cacheable) {
+      entry.next.clear();
+      for (final animated in entry.animated) {
+        _appendMaskSamples(animated, time, entry.next);
+      }
+      if (entry.key == key && _sameSignature(entry.previous, entry.next)) {
+        return entry.geometry!;
+      }
+    }
+    assert(() {
+      debugMaskGeometryComputations++;
+      return true;
+    }());
+    final bounds = needsBounds
+        ? _objectBounds(node, attributes, style)
+        : Rect.zero;
+    final result = (bounds, _maskRegion(mask, bounds));
+    entry
+      ..geometry = result
+      ..key = key;
+    final previous = entry.previous;
+    entry.previous = entry.next;
+    entry.next = previous;
+    return result;
+  }
 
   /// Computes a target's geometry box before its own transform or effects. / 计算目标自身变换与效果之前的几何包围盒。
   Rect _objectBounds(
@@ -923,65 +993,71 @@ class AnimatedSvgPainter extends CustomPainter {
     }
     if (node.children.isEmpty) return Rect.zero;
     final parent = _userViewport;
-    List<double>? viewportTransform;
-    if (node.isViewport) {
-      final width =
-          _length(attributes, 'width', style.fontSize) ?? parent.width;
-      final height =
-          _length(attributes, 'height', style.fontSize) ?? parent.height;
-      if (width <= 0 || height <= 0) return Rect.zero;
-      final box = node.viewportBox;
-      viewportTransform = concatAffine(
-        [
-          1,
-          0,
-          0,
-          1,
-          _num(attributes, 'x', style.fontSize),
-          _num(attributes, 'y', style.fontSize),
-        ],
-        svgViewportTransform(
-              box,
-              width,
-              height,
-              attributes['preserveAspectRatio'],
-            ) ??
-            _identityAffine,
-      );
-      _userViewport = box == null ? Size(width, height) : Size(box[2], box[3]);
-    }
-    Rect? bounds;
-    for (final child in node.children) {
-      final attrs = _effectiveAttributes(child);
-      if (attrs[_kDisplayAttribute] == _kNone) continue;
-      final childStyle = _resolveStyle(child, style, attrs);
-      var matrix = _concatOwnTransform(
-        viewportTransform ?? _identityAffine,
-        child,
-      );
-      if (child.dynamicUsePlacement) {
-        matrix = _concatUsePlacement(matrix, attrs, childStyle.fontSize);
-      }
-      final shape = _geometryPath(child, attrs, childStyle.fontSize);
-      final Rect childBounds;
-      if (shape != null) {
-        childBounds = identical(matrix, _identityAffine)
-            ? shape.getBounds()
-            : shape.transform(affineToMatrix4(matrix)).getBounds();
-      } else if (child.children.isNotEmpty ||
-          child.kind == SvgNodeKind.image ||
-          child.kind == SvgNodeKind.text) {
-        childBounds = MatrixUtils.transformRect(
-          Matrix4.fromFloat64List(affineToMatrix4(matrix)),
-          _objectBounds(child, attrs, childStyle),
+    try {
+      List<double>? viewportTransform;
+      if (node.isViewport) {
+        final width =
+            _length(attributes, 'width', style.fontSize) ?? parent.width;
+        final height =
+            _length(attributes, 'height', style.fontSize) ?? parent.height;
+        if (width <= 0 || height <= 0) return Rect.zero;
+        final box = node.viewportBox;
+        viewportTransform = concatAffine(
+          [
+            1,
+            0,
+            0,
+            1,
+            _num(attributes, 'x', style.fontSize),
+            _num(attributes, 'y', style.fontSize),
+          ],
+          svgViewportTransform(
+                box,
+                width,
+                height,
+                attributes['preserveAspectRatio'],
+              ) ??
+              _identityAffine,
         );
-      } else {
-        continue;
+        _userViewport = box == null
+            ? Size(width, height)
+            : Size(box[2], box[3]);
       }
-      bounds = bounds?.expandToInclude(childBounds) ?? childBounds;
+      Rect? bounds;
+      for (final child in node.children) {
+        final attrs = _effectiveAttributes(child);
+        if (attrs[_kDisplayAttribute] == _kNone) continue;
+        final childStyle = _resolveStyle(child, style, attrs);
+        var matrix = _concatOwnTransform(
+          viewportTransform ?? _identityAffine,
+          child,
+        );
+        if (child.dynamicUsePlacement) {
+          matrix = _concatUsePlacement(matrix, attrs, childStyle.fontSize);
+        }
+        final shape = _geometryPath(child, attrs, childStyle.fontSize);
+        final Rect childBounds;
+        if (shape != null) {
+          childBounds = shape.getBounds();
+        } else if (child.children.isNotEmpty ||
+            child.kind == SvgNodeKind.image ||
+            child.kind == SvgNodeKind.text) {
+          childBounds = _objectBounds(child, attrs, childStyle);
+        } else {
+          continue;
+        }
+        final mapped = identical(matrix, _identityAffine)
+            ? childBounds
+            : MatrixUtils.transformRect(
+                Matrix4.fromFloat64List(affineToMatrix4(matrix)),
+                childBounds,
+              );
+        bounds = bounds?.expandToInclude(mapped) ?? mapped;
+      }
+      return bounds ?? Rect.zero;
+    } finally {
+      _userViewport = parent;
     }
-    _userViewport = parent;
-    return bounds ?? Rect.zero;
   }
 
   /// Converts a unit-box path to target user space. / 将单位盒路径变换到目标用户坐标空间。
@@ -1458,42 +1534,9 @@ class AnimatedSvgPainter extends CustomPainter {
   ///
   /// Returns the flattened signature. / 返回压平后的签名。
   List<double> _maskSampleSignature(SvgNode defRoot, Duration time) {
-    // Sentinel for "this timeline produced no value at this instant". Any
-    // finite sampled number is a legitimate value, so the marker has to be a
-    // non-finite one; negative infinity compares equal to itself (unlike NaN,
-    // which would make every comparison miss).
-    //
-    // "该时间线在此刻没有产出值"的哨兵。任何有限的采样数都是合法值，所以标记必须
-    // 取一个非有限值；负无穷与自身比较相等（不像 NaN，用 NaN 会让每次比较都未命中）。
-    const absent = _kNoSample;
     final signature = <double>[];
     void walk(SvgNode node) {
-      for (final animation in node.animations) {
-        final sampled = animation.sample(time);
-        signature.add(sampled ?? absent);
-      }
-      for (final pathAnimation in node.pathAnimations) {
-        signature.add(pathAnimation.sample(time) ?? absent);
-      }
-      for (final transformAnimation in node.transformAnimations) {
-        final sampled = transformAnimation.sample(time);
-        if (sampled == null) {
-          signature.add(absent);
-        } else {
-          signature.addAll(sampled);
-        }
-      }
-      for (final motion in node.motionAnimations) {
-        final sampled = motion.sample(time);
-        if (sampled == null) {
-          signature.add(absent);
-        } else {
-          signature
-            ..add(sampled.x)
-            ..add(sampled.y)
-            ..add(sampled.angleDegrees);
-        }
-      }
+      _appendMaskSamples(node, time, signature);
       for (final child in node.children) {
         walk(child);
       }
@@ -1501,6 +1544,47 @@ class AnimatedSvgPainter extends CustomPainter {
 
     walk(defRoot);
     return signature;
+  }
+
+  /// Appends one node's time-dependent geometry inputs. / 追加一个节点的随时间变化的几何输入。
+  static void _appendMaskSamples(
+    SvgNode node,
+    Duration time,
+    List<double> signature,
+  ) {
+    for (final animation in node.animations) {
+      signature.add(animation.sample(time) ?? _kNoSample);
+    }
+    for (final animation in node.pathAnimations) {
+      signature.add(animation.sample(time) ?? _kNoSample);
+    }
+    for (final animation in node.listAnimations) {
+      final sampled = animation.sample(time);
+      if (sampled == null) {
+        signature.add(_kNoSample);
+      } else {
+        signature.addAll(sampled);
+      }
+    }
+    for (final animation in node.transformAnimations) {
+      final sampled = animation.sample(time);
+      if (sampled == null) {
+        signature.add(_kNoSample);
+      } else {
+        signature.addAll(sampled);
+      }
+    }
+    for (final motion in node.motionAnimations) {
+      final sampled = motion.sample(time);
+      if (sampled == null) {
+        signature.add(_kNoSample);
+      } else {
+        signature
+          ..add(sampled.x)
+          ..add(sampled.y)
+          ..add(sampled.angleDegrees);
+      }
+    }
   }
 
   /// Whether two mask sample signatures describe the same frame.
@@ -1545,23 +1629,26 @@ class AnimatedSvgPainter extends CustomPainter {
   ui.Path _resolveClipPath(SvgNode defRoot, Rect bounds) {
     if (!_activeClips.add(defRoot)) return ui.Path();
     final viewport = _userViewport;
-    final objectUnits =
-        defRoot.attributes['clipPathUnits'] == _objectBoundingBox;
-    if (objectUnits) _userViewport = const Size.square(1);
-    final union = _RegionBuilder();
-    _appendClipGeometry(
-      defRoot,
-      _identityAffine,
-      ResolvedStyle.initial,
-      ui.PathFillType.nonZero,
-      union,
-    );
-    final path = union.build();
-    _userViewport = viewport;
-    _activeClips.remove(defRoot);
-    return objectUnits
-        ? (bounds.isEmpty ? ui.Path() : _mapToBounds(path, bounds))
-        : path;
+    try {
+      final objectUnits =
+          defRoot.attributes['clipPathUnits'] == _objectBoundingBox;
+      if (objectUnits) _userViewport = const Size.square(1);
+      final union = _RegionBuilder();
+      _appendClipGeometry(
+        defRoot,
+        _identityAffine,
+        ResolvedStyle.initial,
+        ui.PathFillType.nonZero,
+        union,
+      );
+      final path = union.build();
+      return objectUnits
+          ? (bounds.isEmpty ? ui.Path() : _mapToBounds(path, bounds))
+          : path;
+    } finally {
+      _userViewport = viewport;
+      _activeClips.remove(defRoot);
+    }
   }
 
   /// Collects clip geometry, intersecting each explicit local clip before its transform. / 收集裁剪几何，并在变换前与各节点自己的裁剪相交。
@@ -1796,11 +1883,14 @@ class AnimatedSvgPainter extends CustomPainter {
     canvas.translate(x, y);
     if (transform != null) canvas.transform(affineToMatrix4(transform));
     _userViewport = box == null ? Size(width, height) : Size(box[2], box[3]);
-    for (final child in node.children) {
-      _paintNode(canvas, child, style, opacityMultiplier: childOpacity);
+    try {
+      for (final child in node.children) {
+        _paintNode(canvas, child, style, opacityMultiplier: childOpacity);
+      }
+    } finally {
+      _userViewport = parent;
+      canvas.restore();
     }
-    _userViewport = parent;
-    canvas.restore();
   }
 
   /// Builds the plain `ui.Path` for a geometry shape kind (`path`/`circle`/
@@ -2278,6 +2368,52 @@ class AnimatedSvgPainter extends CustomPainter {
 }
 
 /// `<mask>` 上的 `mask-type` 属性名。
+/// One masked element's last sampled geometry. / 单个带遮罩元素的最近一次采样几何。
+class _MaskGeometry {
+  /// Collects animation dependencies once. / 一次性收集动画依赖。
+  _MaskGeometry(SvgNode node, SvgNode mask, bool needsBounds) {
+    if (needsBounds) _collect(node, descendants: true);
+    _collect(mask, descendants: false);
+  }
+
+  /// Collects only nodes with sampled inputs that affect geometry. / 仅收集有几何采样输入的节点。
+  void _collect(SvgNode node, {required bool descendants}) {
+    if (node.kind == SvgNodeKind.image || node.kind == SvgNodeKind.text) {
+      cacheable = false;
+    }
+    if (node.animations.isNotEmpty ||
+        node.pathAnimations.isNotEmpty ||
+        node.listAnimations.isNotEmpty ||
+        node.transformAnimations.isNotEmpty ||
+        node.motionAnimations.isNotEmpty) {
+      animated.add(node);
+    }
+    if (descendants) {
+      for (final child in node.children) {
+        _collect(child, descendants: true);
+      }
+    }
+  }
+
+  /// Nodes that must be sampled when a new frame arrives. / 新帧到来时需采样的节点。
+  final animated = <SvgNode>[];
+
+  /// Whether the bounds depend only on sampled geometry. / 边界是否仅取决于已采样的几何。
+  bool cacheable = true;
+
+  /// Viewport and font inputs for the last result. / 上次结果的视口与字体输入。
+  (Size, double, String?, String?)? key;
+
+  /// Bounds and mask region from the last computation. / 上次计算的边界及遮罩区域。
+  (Rect, Rect)? geometry;
+
+  /// Sample values used to compute the current result. / 用于计算当前结果的采样值。
+  List<double> previous = [];
+
+  /// Reusable buffer for the next sample. / 用于下一次采样的可复用缓冲。
+  List<double> next = [];
+}
+
 /// Text runs that share a text-anchor shift. / 共享文字锚点位移的一组文字段。
 class _SvgTextChunk {
   /// Starts a chunk at the first glyph origin. / 从首个字符原点开始定位块。

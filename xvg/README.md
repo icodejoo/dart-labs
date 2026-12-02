@@ -36,8 +36,9 @@ The script restores native bindings and produces the web sync variant only.
 No COOP/COEP headers are required. Network access follows browser CORS rules;
 file paths are unsupported. Large animated documents parse on the main thread.
 
-* **Static SVG** parses through Rust (`usvg`) into a cached `ui.Picture`, then
-  renders with Flutter's own GPU pipeline, with no CPU rasterizer.
+* **Static SVG** parses through Rust (`usvg`). On native platforms, complex
+  static widgets use background CPU prerendering. Other static SVGs use a
+  cached `ui.Picture` and Flutter's GPU pipeline.
 * **Animated SVG** (SMIL: `<animate>`, `<animateTransform>`,
   `<animateMotion>`, `<set>`; plus CSS `@keyframes`) runs through xvg's own
   Dart-side engine: parse once, then sample and paint every frame in pure Dart,
@@ -571,7 +572,15 @@ and the widget bounds, like SVG loaded in a browser `<img>`. Root `overflow`
 is ignored. Artwork in the root `viewBox` letterboxing remains visible within
 the SVG viewport.
 
-Complex static SVGs automatically cache visible artwork as bitmaps at the
+On Android, iOS, macOS, Windows and Linux, static SVG widgets with at least
+15,000 points (including curve controls) or 100 paths can render through
+`resvg` on a Rust background worker. Android displays external textures.
+Other native platforms upload one stripe per frame. The old bitmap remains
+visible while an out-of-range resolution change settles and rerenders.
+Set `XvgCpuRaster.pinAndroidRasterThread = false` to disable Android raster
+thread affinity during loading. [CPU prerendering limits](doc/animation-engine-features.md#原生-cpu-预渲染)
+
+Eligible GPU-rendered static SVGs cache visible artwork as bitmaps at the
 first eligible composition. Eligibility starts at 15,000 points (including
 curve controls) or 100 paths. Bitmaps stay in image coordinates and Flutter
 transforms them during scrolling and animation. The cache regenerates at a new
@@ -879,6 +888,7 @@ Everything exported by `package:xvg/xvg.dart`:
 | `XvgAnimationQuality` | class | Fidelity/throughput profile: `adaptiveFrameSkipping`, `frameSkipThreshold`, `maxFrameDivisor`, `offscreenLayerFrameDivisor`, `approximateSimpleMasksAsClip`; presets `balanced`, `exact`; global `defaultQuality`. |
 | `XvgPixelSnap` | enum | `auto`, `always`, `never` viewport alignment to physical pixels. |
 | `XvgRasterCache` | class | Shared automatic bitmap tile budget and statistics (`byteBudget`, `bytesUsed`, `tileCount`, `disposedTileCount`). |
+| `XvgCpuRaster` | class | Android raster affinity switch (`pinAndroidRasterThread`). |
 | `StringXvg`, `AssetXvg`, `NetworkXvg`, `FileXvg`, `MemoryXvg` | `ImageProvider`s | For `Image`, `DecorationImage`, `precacheImage`. Common parameters `width`, `height`, `colorFilter`, `theme`, `animationFrameRate` (default 30); plus `source` / `assetName`+`bundle`+`package` / `url`+`headers` / `file` / `bytes`. |
 | `RustLib` | class | Generated flutter_rust_bridge entry point, exposed for `RustLib.initMock()` / `RustLib.dispose()` in tests. Prefer `Xvg.ensureInitialized()` to start the backend. |
 
@@ -911,9 +921,8 @@ Everything exported by `package:xvg/xvg.dart`:
 ## Design
 
 Static parsing is delegated to `usvg` (the same crate `resvg` builds on), so
-static feature coverage follows a mature, maintained parser instead of a
-hand-written one. Static and animated rendering both stay on Flutter's own GPU
-pipeline; nothing is rasterized on the CPU.
+static feature coverage follows the maintained parser. Native CPU prerendering
+reuses the parsed tree. Flutter paints the vector fallback and animation frames.
 
 ## Status
 

@@ -41,14 +41,21 @@ abstract final class XvgRasterCache {
   static int get disposedTileCount => _TileCache.instance.disposedCount;
 }
 
-/// Minimum path count shared with MERGE_MIN_PATHS in rust/src/api/svg.rs. / 与 rust/src/api/svg.rs 的 MERGE_MIN_PATHS 共用的路径门槛。
+/// Minimum path count for raster admission. / 位图路径的最小路径数。
 const xvgRasterMinPaths = 100;
 
-/// Minimum point count shared with MERGE_MIN_POINTS in rust/src/api/svg.rs. / 与 rust/src/api/svg.rs 的 MERGE_MIN_POINTS 共用的点数门槛。
+/// Minimum point count for raster admission. / 位图路径的最小点数。
 const xvgRasterMinPoints = 15000;
+
+/// Admits either path-rich or point-rich geometry. / 路径数或点数任一达标即可使用位图。
+bool xvgReachesRasterThreshold(int paths, int points) =>
+    paths >= xvgRasterMinPaths || points >= xvgRasterMinPoints;
 
 /// Cache overrides used by tests and benchmarks. / 测试与基准使用的缓存覆盖。
 enum XvgRasterCacheOverride {
+  /// Exercise automatic GPU bitmap admission without CPU prerendering. / 通过 GPU 路径验证自动位图准入。
+  automaticGpu,
+
   /// Paint vectors only. / 仅绘制向量。
   disabled,
 
@@ -76,6 +83,11 @@ set debugXvgRasterCacheOverride(XvgRasterCacheOverride? value) =>
 bool get debugXvgRasterTilesReady => _TileCache.instance._layers.any(
   (layer) => layer.attached && (layer._current?.ready ?? false),
 );
+
+/// Borrows the last screen composition for pixel tests. / 像素测试借用最近一次屏幕合成。
+@visibleForTesting
+ui.Picture? debugXvgRasterScreenPicture(RenderObject renderObject) =>
+    (renderObject as _RenderRasterPaint)._layer._painted;
 
 /// A childless paint box that supplies a composition-aware cache layer.
 /// 提供合成期缓存层的无子节点绘制盒。
@@ -291,7 +303,22 @@ const _imageScaleMax = 1.25;
 const _imageScaleJitter = 0.005;
 
 /// Time without a material resolution change before resampling. / 分辨率无明显变化后等待重采样的时长。
-const _imageScaleSettle = Duration(milliseconds: 150);
+const xvgRasterScaleSettle = Duration(milliseconds: 150);
+
+/// Compares density ratios on both axes. / 比较两轴纹素密度之比。
+bool _within(Offset desired, Offset old, double lower, double upper) {
+  final x = desired.dx / old.dx;
+  final y = desired.dy / old.dy;
+  return x >= lower && x <= upper && y >= lower && y <= upper;
+}
+
+/// Checks whether the existing image resolution is sufficient. / 判断现有位图分辨率能否复用。
+bool xvgRasterResolutionReusable(Offset desired, Offset previous) =>
+    _within(desired, previous, _imageScaleMin, _imageScaleMax);
+
+/// Ignores insignificant jitter while the new resolution settles. / 等待分辨率稳定期间忽略细微抖动。
+bool xvgRasterSameResolutionCandidate(Offset desired, Offset previous) =>
+    _within(desired, previous, 1 - _imageScaleJitter, 1 + _imageScaleJitter);
 
 /// A fixed core in raster coordinates, with padding sampled from the same picture.
 /// 栅格坐标中的固定内块，采样边缘来自同一张 Picture。
@@ -353,8 +380,14 @@ Iterable<(int, int)> _cells(Rect region, int edge) sync* {
 /// A fixed grid in layout-local texels. / 固定在布局局部纹素中的网格。
 class _ImageGrid {
   /// Selects a whole texture for small content and tiles for larger content. / 为较小内容选用整图纹理，为较大内容分块。
-  _ImageGrid(this.layer, this.layout, this.density, this.phase, Rect content)
-    : extent = Rect.fromLTRB(
+  _ImageGrid(
+    this.layer,
+    this.layout,
+    this.fitted,
+    this.density,
+    this.phase,
+    Rect content,
+  ) : extent = Rect.fromLTRB(
         (content.left * density.dx + phase.dx).floorToDouble(),
         (content.top * density.dy + phase.dy).floorToDouble(),
         (content.right * density.dx + phase.dx).ceilToDouble(),
@@ -366,6 +399,9 @@ class _ImageGrid {
 
   /// Layout at the time of capture. / 生成时的布局。
   final Size layout;
+
+  /// Unclipped artwork rectangle at capture time. / 生成时未裁切的插画矩形。
+  final Rect fitted;
 
   /// Texture pixels per logical pixel on each axis. / 两轴每逻辑像素对应的纹素数。
   final Offset density;
@@ -429,18 +465,28 @@ class _ImageGrid {
   }
 
   /// Counts exact visible texture bytes and stops when the budget is exceeded. / 精确统计可见纹理字节数，超出预算时提前结束。
-  bool fits(int budget) {
-    if (visible.isEmpty) return true;
-    if (!tiled) return extent.width * extent.height * _bytesPerPixel <= budget;
-    var remaining = budget;
+  bool fits(int budget) => bytesNeeded(budget) <= budget;
+
+  /// Counts visible output up to an admission limit. / 计量可见输出，超过准入上限即停止。
+  int bytesNeeded(int limit) {
+    if (visible.isEmpty) return 0;
+    if (!tiled) {
+      return extent.width.toInt() * extent.height.toInt() * _bytesPerPixel;
+    }
+    var bytes = 0;
     for (final cell in cells(visible)) {
       final samples = _samples(cell);
-      remaining -=
-          samples.width.toInt() * samples.height.toInt() * _bytesPerPixel;
-      if (remaining < 0) return false;
+      bytes += samples.width.toInt() * samples.height.toInt() * _bytesPerPixel;
+      if (bytes > limit) break;
     }
-    return true;
+    return bytes;
   }
+
+  /// Bytes still pinned by visible resident tiles. / 仍被在屏驻留块占用的字节数。
+  int get visibleResidentBytes => tiles.values.fold(
+    0,
+    (sum, tile) => sum + (tile.image != null && tile.visible ? tile.bytes : 0),
+  );
 
   /// Releases all resident images. / 释放所有驻留图像。
   void clear() {
@@ -469,6 +515,9 @@ class _RasterTileLayer extends Layer {
 
   /// Logical paint viewport. / 逻辑绘制视口。
   Rect _viewport = Rect.zero;
+
+  /// Unclipped fit geometry for projecting textures between layouts. / 跨布局投影纹理使用的未裁切适配几何。
+  Rect _fitted = Rect.zero;
 
   /// Content mapped into the logical paint box. / 映射到逻辑绘制盒的内容边界。
   Rect _content = Rect.zero;
@@ -538,6 +587,7 @@ class _RasterTileLayer extends Layer {
       options.fit,
       options.alignment,
     );
+    _fitted = viewport;
     _viewport = viewport.intersect(Offset.zero & size);
     final bounds = options.contentBounds;
     _content = _viewport;
@@ -645,6 +695,7 @@ class _RasterTileLayer extends Layer {
   _ImageGrid _newGrid(Offset density, Offset origin) => _ImageGrid(
     this,
     _layout,
+    _fitted,
     density,
     Offset(
       origin.dx - origin.dx.roundToDouble(),
@@ -653,18 +704,11 @@ class _RasterTileLayer extends Layer {
     _content,
   );
 
-  /// Compares the density ratios on both axes. / 比较两轴纹素密度之比。
-  bool _within(Offset desired, Offset old, double lower, double upper) {
-    final x = desired.dx / old.dx;
-    final y = desired.dy / old.dy;
-    return x >= lower && x <= upper && y >= lower && y <= upper;
-  }
-
   /// Keeps the old grid until the target density has settled. / 目标密度停稳前保留旧网格。
   void _selectDensity(Offset desired, Offset origin) {
     final current = _current ??= _newGrid(desired, origin);
     if (current.layout == _layout &&
-        _within(desired, current.density, _imageScaleMin, _imageScaleMax)) {
+        xvgRasterResolutionReusable(desired, current.density)) {
       _cancelTarget();
       _replacement?.clear();
       _replacement = null;
@@ -673,17 +717,12 @@ class _RasterTileLayer extends Layer {
     final previous = _target;
     if (previous == null ||
         previous.$1 != _layout ||
-        !_within(
-          desired,
-          previous.$2,
-          1 - _imageScaleJitter,
-          1 + _imageScaleJitter,
-        )) {
+        !xvgRasterSameResolutionCandidate(desired, previous.$2)) {
       _cancelTarget();
       _replacement?.clear();
       _replacement = null;
       _target = (_layout, desired);
-      _settle = Timer(_imageScaleSettle, () {
+      _settle = Timer(xvgRasterScaleSettle, () {
         _settle = null;
         if (attached) SchedulerBinding.instance.ensureVisualUpdate();
       });
@@ -694,13 +733,13 @@ class _RasterTileLayer extends Layer {
 
   /// Projects the visible logical rectangle into a fixed texel grid. / 将可见逻辑矩形投影至固定纹素网格。
   void _updateWindow(_ImageGrid grid, Rect logical) {
-    final sx = grid.layout.width * grid.density.dx / _layout.width;
-    final sy = grid.layout.height * grid.density.dy / _layout.height;
+    final (sx, sy) = _texelScale(grid);
+    final origin = _mapOrigin(grid, sx, sy);
     grid.visible = Rect.fromLTRB(
-      logical.left * sx + grid.phase.dx,
-      logical.top * sy + grid.phase.dy,
-      logical.right * sx + grid.phase.dx,
-      logical.bottom * sy + grid.phase.dy,
+      (logical.left - origin.dx) / sx + grid.phase.dx,
+      (logical.top - origin.dy) / sy + grid.phase.dy,
+      (logical.right - origin.dx) / sx + grid.phase.dx,
+      (logical.bottom - origin.dy) / sy + grid.phase.dy,
     ).intersect(grid.extent);
     grid.tiles.removeWhere(
       (_, tile) => tile.image == null && !grid.visible.overlaps(tile.core),
@@ -761,6 +800,10 @@ class _RasterTileLayer extends Layer {
     final vector = _vector;
     if (vector == null) return;
     final cache = _TileCache.instance;
+    if (!cache.isScreenScene(this, builder)) {
+      builder.addPicture(_offset, vector);
+      return;
+    }
     cache.trackScene(this);
     final budget = cache.budget;
     if (budget == 0 || !_content.isFinite || _content.isEmpty) {
@@ -794,6 +837,7 @@ class _RasterTileLayer extends Layer {
       _updateWindow(_current!, logical);
       if (_replacement case final replacement?) {
         _updateWindow(replacement, logical);
+        _allowReplacement(replacement, budget);
       }
       cache.generateForScene(this);
       _promote();
@@ -820,8 +864,7 @@ class _RasterTileLayer extends Layer {
       builder.addPicture(_offset, vector);
       return;
     }
-    final sx = _layout.width / (grid.layout.width * grid.density.dx);
-    final sy = _layout.height / (grid.layout.height * grid.density.dy);
+    final (sx, sy) = _texelScale(grid);
     final overBudget = logical != null && !grid.fits(budget);
     final allResident = logical == null && grid.tiled;
     final ready = overBudget
@@ -840,7 +883,12 @@ class _RasterTileLayer extends Layer {
         (logical == null ||
             svgRectEncloses(_local(grid.extent, grid, sx, sy), logical));
     final overview = _overview;
-    final backdrop = full || overview?.image == null ? null : overview;
+    final backdrop =
+        full ||
+            overview?.image == null ||
+            !svgRectEncloses(_coverage(overview!.grid), logical ?? _content)
+        ? null
+        : overview;
     if (overview != null) {
       overview.grid.visible = backdrop == null ? Rect.zero : overview.core;
     }
@@ -849,8 +897,13 @@ class _RasterTileLayer extends Layer {
       builder.addPicture(_offset, vector);
       return;
     }
-    final tx = axis == null ? 0.0 : axis[12] - grid.phase.dx;
-    final ty = axis == null ? 0.0 : axis[13] - grid.phase.dy;
+    final origin = _mapOrigin(grid, sx, sy);
+    final tx = axis == null
+        ? 0.0
+        : axis[12] + axis[0] * origin.dx - grid.phase.dx;
+    final ty = axis == null
+        ? 0.0
+        : axis[13] + axis[5] * origin.dy - grid.phase.dy;
     final aligned =
         axis != null &&
         (axis[0] * sx - 1).abs() < _gridTolerance &&
@@ -903,14 +956,9 @@ class _RasterTileLayer extends Layer {
       if (old == null) {
         canvas.drawPicture(vector);
       } else {
-        canvas.clipRect(Offset.zero & _layout, doAntiAlias: false);
-        if (!_drawTexture(
-          canvas,
-          backdrop!,
-          _layout.width / (old.layout.width * old.density.dx),
-          _layout.height / (old.layout.height * old.density.dy),
-          _linearPaint,
-        )) {
+        canvas.clipRect(_viewport, doAntiAlias: false);
+        final (oldX, oldY) = _texelScale(old);
+        if (!_drawTexture(canvas, backdrop!, oldX, oldY, _linearPaint)) {
           recorder.endRecording().dispose();
           return null;
         }
@@ -920,7 +968,7 @@ class _RasterTileLayer extends Layer {
     // Aligned cores need only the source subrectangle. Linear sampling uses
     // the shared border and clips the destination back to the core.
     // 对齐时只绘制内块对应的纹理子矩形。线性采样使用共用采样边，再裁回内块。
-    if (!aligned) canvas.clipRect(Offset.zero & _layout, doAntiAlias: false);
+    if (ready.isNotEmpty) canvas.clipRect(_viewport, doAntiAlias: false);
     for (final tile in ready) {
       if (!aligned) {
         canvas.save();
@@ -971,13 +1019,52 @@ class _RasterTileLayer extends Layer {
   }
 
   /// Maps texels into the current layout, undoing the capture phase. / 撤销生成时的相位，将纹素映射到当前布局。
-  Rect _local(Rect rect, _ImageGrid grid, double sx, double sy) =>
-      Rect.fromLTRB(
-        (rect.left - grid.phase.dx) * sx,
-        (rect.top - grid.phase.dy) * sy,
-        (rect.right - grid.phase.dx) * sx,
-        (rect.bottom - grid.phase.dy) * sy,
-      );
+  Rect _local(Rect rect, _ImageGrid grid, double sx, double sy) {
+    final origin = _mapOrigin(grid, sx, sy);
+    return Rect.fromLTRB(
+      origin.dx + (rect.left - grid.phase.dx) * sx,
+      origin.dy + (rect.top - grid.phase.dy) * sy,
+      origin.dx + (rect.right - grid.phase.dx) * sx,
+      origin.dy + (rect.bottom - grid.phase.dy) * sy,
+    );
+  }
+
+  /// Maps texture pixels through the old and current fitted viewports. / 通过旧、新适配视口映射纹素。
+  (double, double) _texelScale(_ImageGrid grid) => (
+    _fitted.width / (grid.fitted.width * grid.density.dx),
+    _fitted.height / (grid.fitted.height * grid.density.dy),
+  );
+
+  /// Translates fitted content independently of its surrounding layout box. / 按适配内容定位，与外层布局盒独立。
+  Offset _mapOrigin(_ImageGrid grid, double sx, double sy) => Offset(
+    _fitted.left - grid.fitted.left * grid.density.dx * sx,
+    _fitted.top - grid.fitted.top * grid.density.dy * sy,
+  );
+
+  /// Returns the region the previous layout actually recorded. / 返回旧布局实际录制的覆盖范围。
+  Rect _coverage(_ImageGrid grid) {
+    final (sx, sy) = _texelScale(grid);
+    return _local(grid.extent, grid, sx, sy);
+  }
+
+  /// Opens a replacement when the shared budget cannot hold both generations. / 共享预算容不下两代时先释放旧代。
+  void _allowReplacement(_ImageGrid replacement, int budget) {
+    final needed = replacement.bytesNeeded(budget);
+    final current = _current!;
+    if (needed > budget ||
+        needed +
+                current.visibleResidentBytes +
+                (_overview?.grid.visibleResidentBytes ?? 0) <=
+            budget) {
+      return;
+    }
+    _forgetPicture();
+    current.clear();
+    _dropOverview();
+    _current = replacement;
+    _replacement = null;
+    _cancelTarget();
+  }
 }
 
 /// Shared LRU for resident textures. / 驻留纹理共用的 LRU。
@@ -1006,6 +1093,35 @@ class _TileCache with WidgetsBindingObserver {
 
   /// Whether the visibility callback is queued. / 可见性回调是否已排队。
   bool _checkingScene = false;
+
+  /// Last screen scene for each engine root. / 每个引擎根图层最近的屏幕场景。
+  final _screenScenes =
+      Expando<(ui.EngineLayer, WeakReference<ui.SceneBuilder>)>();
+
+  /// Recognizes screen composition without updating tiles for subtree captures. / 识别屏幕合成，子树截图不更新瓦片。
+  bool isScreenScene(Layer layer, ui.SceneBuilder builder) {
+    if (SchedulerBinding.instance.schedulerPhase !=
+        SchedulerPhase.persistentCallbacks) {
+      return false;
+    }
+    var root = layer;
+    while (root.parent != null) {
+      root = root.parent!;
+    }
+    // RenderView installs a new root engine layer before visiting its descendants.
+    // RenderView 在访问后代之前为屏幕场景安装新的根引擎图层。
+    // The Flutter root handle identifies the builder currently visiting this tree.
+    // Flutter 根引擎句柄标识当前在遍历此树的合成器。
+    // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+    final generation = root.engineLayer;
+    if (root.owner is! RenderView || generation == null) return false;
+    final seen = _screenScenes[root];
+    if (seen != null && identical(seen.$1, generation)) {
+      return identical(seen.$2.target, builder);
+    }
+    _screenScenes[root] = (generation, WeakReference(builder));
+    return true;
+  }
 
   /// Tracks scene participation without scheduling extra frames. / 记录图层是否参与合成，无需主动请求帧。
   void trackScene(_RasterTileLayer layer) {

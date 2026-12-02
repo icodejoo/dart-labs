@@ -191,4 +191,24 @@ void main() {
       expect(clipCommands, hasLength(clips));
     }
   });
+
+  testWidgets('square dash caps are clipped at the intrinsic viewport edge', (
+    tester,
+  ) async {
+    const source =
+        '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">'
+        '<path d="M20 26L40 6L60 26" fill="none" stroke="red" stroke-width="10" '
+        'stroke-linejoin="bevel" stroke-linecap="square" stroke-dasharray="28.28 100"/></svg>';
+    await tester.runAsync(
+      () => RustXvgPictureCache.instance.getOrRenderAsync(source),
+    );
+    final bytes = await _capture(
+      tester,
+      source,
+      animated: false,
+      size: const Size.square(100),
+    );
+    expect(_pixel(bytes, 39, -1), _background);
+    expect(_pixel(bytes, 37, 8), _red);
+  });
 }

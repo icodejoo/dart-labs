@@ -546,6 +546,26 @@ void main() {
 /// Counts every canvas command without rasterization.
 class _CountingCanvas implements ui.Canvas {
   final calls = <Symbol>[];
+
+  /// Counts outstanding canvas saves. / 计数尚未还原的画布状态。
+  @override
+  int getSaveCount() => calls.fold(
+    1,
+    (depth, operation) =>
+        depth +
+        (operation == #restore
+            ? -1
+            : (operation == #save || operation == #saveLayer ? 1 : 0)),
+  );
+
+  /// Keeps the exact recording of individual restore operations. / 保留单次恢复操作的精确记录。
+  @override
+  void restoreToCount(int count) {
+    for (var current = getSaveCount(); current > count; current--) {
+      calls.add(#restore);
+    }
+  }
+
   @override
   dynamic noSuchMethod(Invocation invocation) {
     calls.add(invocation.memberName);

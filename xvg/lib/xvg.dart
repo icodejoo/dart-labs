@@ -48,3 +48,4 @@ export 'src/xvg_widget.dart' show Xvg;
 export 'src/pixel_snap_layer.dart' show XvgPixelSnap;
 
 export 'src/xvg_raster_cache.dart' show XvgRasterCache;
+export 'src/xvg_cpu_raster.dart' show XvgCpuRaster;

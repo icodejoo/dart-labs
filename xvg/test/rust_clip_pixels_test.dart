@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:xvg/src/rust/api/svg.dart';
 import 'package:xvg/xvg.dart';
 
 /// 每个 SVG 使用同一逻辑视口，分别以三组缩放和偏移渲染。
@@ -26,10 +27,15 @@ const _maxChangedFraction = .005;
 /// 非边缘像素只允许合成路径不同带来的 1 色阶舍入差。
 const _maxInteriorDifference = 1;
 
-/// 裁剪包住多笔透明度层的样本：HEAD 在层内逐笔裁剪、边缘覆盖率被重复累积，
-/// 新实现按规范裁剪合成结果，边缘与 HEAD 必然不同，只核对非边缘像素；
-/// 边缘的正确性由上方"重叠不透明绘制只覆盖一次"的独立用例保证。
-const _groupClipSemanticsChanged = {'同组裁剪加透明度和半透明重叠', '两笔透明度层内嵌一笔透明度层'};
+/// Affected clip groups and layer opacities for the independent replay. / 独立回放中受影响的裁剪分组与图层透明度。
+const _correctedGroups = {
+  '同组裁剪加透明度和半透明重叠': ('clip', '.65', .65),
+  '两笔透明度层内嵌一笔透明度层': ('clip', '.57', .57),
+  '裁剪和最近的模糊': ('clip', '', 1.0),
+  '图片与几何共享裁剪': ('clip', '', 1.0),
+  '包围盒、变换与奇偶规则': ('ring', '', 1.0),
+  '裁剪场景维持无透明度层的图片绘制顺序': ('clip', '', 1.0),
+};
 
 /// HEAD ef45b2a5 的逐路径裁剪基线，压缩存储预乘 RGBA。
 const _baseline = 'test/fixtures/rust_clip_ef45b2a5.rgba.gz';
@@ -226,12 +232,20 @@ Future<Uint8List> _render(
   (double, double, double) transform,
 ) async {
   final info = await RustXvgPictureCache.instance.getOrRenderAsync(svg);
+  return _rasterize(transform, (canvas) => canvas.drawPicture(info.picture));
+}
+
+/// Reads pixels from a reference drawing at an arbitrary transform. / 读取任意变换下参考绘制的像素。
+Future<Uint8List> _rasterize(
+  (double, double, double) transform,
+  void Function(ui.Canvas) draw,
+) async {
   final recorder = ui.PictureRecorder();
   final (scale, x, y) = transform;
-  ui.Canvas(recorder)
+  final canvas = ui.Canvas(recorder)
     ..translate(x, y)
-    ..scale(scale)
-    ..drawPicture(info.picture);
+    ..scale(scale);
+  draw(canvas);
   final picture = recorder.endRecording();
   final image = await picture.toImage(_side, _side);
   try {
@@ -241,6 +255,76 @@ Future<Uint8List> _render(
     image.dispose();
     picture.dispose();
   }
+}
+
+/// Applies one Canvas clip to independently recorded group content. / 对独立录制的整组内容施加一次 Canvas 裁剪。
+Future<Uint8List> _correctedClipReference(
+  String svg,
+  (double, double, double) transform,
+  (String, String, double) group,
+) async {
+  const sibling = '<rect x="42" y="45" width="10" height="8" fill="#f9c328"/>';
+  final (id, attribute, opacity) = group;
+  var source = svg
+      .replaceFirst(' clip-path="url(#$id)"', '')
+      .replaceFirst(sibling, '');
+  if (attribute.isNotEmpty) {
+    source = source.replaceFirst(' opacity="$attribute"', '');
+  }
+  final info = await RustXvgPictureCache.instance.getOrRenderAsync(source);
+  final clip = parseSvg(data: svg).displayList!.clips.single;
+  final shape = _referencePath(clip);
+  return _rasterize(transform, (canvas) {
+    canvas
+      ..save()
+      ..clipPath(shape)
+      ..saveLayer(null, ui.Paint()..color = ui.Color.fromRGBO(0, 0, 0, opacity))
+      ..drawPicture(info.picture)
+      ..restore()
+      ..restore();
+    if (svg.contains(sibling)) {
+      canvas.drawRect(
+        const ui.Rect.fromLTWH(42, 45, 10, 8),
+        ui.Paint()..color = const ui.Color(0xfff9c328),
+      );
+    }
+  });
+}
+
+/// Replays only the clip's geometric stream, separately from its original scope. / 仅回放裁剪几何流，与原来的命令边界独立。
+ui.Path _referencePath(SvgClip clip) {
+  final path = ui.Path()
+    ..fillType = clip.evenOdd
+        ? ui.PathFillType.evenOdd
+        : ui.PathFillType.nonZero;
+  final pts = clip.points;
+  var i = 0;
+  for (final verb in clip.verbs) {
+    switch (verb) {
+      case 0:
+        path.moveTo(pts[i], pts[i + 1]);
+        i += 2;
+      case 1:
+        path.lineTo(pts[i], pts[i + 1]);
+        i += 2;
+      case 2:
+        path.quadraticBezierTo(pts[i], pts[i + 1], pts[i + 2], pts[i + 3]);
+        i += 4;
+      case 3:
+        path.cubicTo(
+          pts[i],
+          pts[i + 1],
+          pts[i + 2],
+          pts[i + 3],
+          pts[i + 4],
+          pts[i + 5],
+        );
+        i += 6;
+      case 4:
+        path.close();
+    }
+  }
+  return path;
 }
 
 /// 用基线四邻域的 RGBA 跳变识别像素是否贴近边缘。
@@ -299,7 +383,34 @@ void main() {
     },
   );
 
-  test('static clip replay matches HEAD RGBA at three transforms', () async {
+  test('mask and Gaussian filter isolate child blending from a red backdrop', () async {
+    const rect =
+        '<rect x="12" y="12" width="32" height="32" fill="lime" style="mix-blend-mode:multiply"/>';
+    const backdrop = '<rect width="56" height="56" fill="red"/>';
+    const effects =
+        '<defs>'
+        '<mask id="m"><rect width="56" height="56" fill="white"/></mask>'
+        '<filter id="f"><feGaussianBlur stdDeviation="1"/></filter>'
+        '<clipPath id="c"><circle cx="28" cy="28" r="24"/></clipPath>'
+        '</defs>';
+    for (final groupEffect in ['mask="url(#m)"', 'filter="url(#f)"']) {
+      final svg =
+          '<svg xmlns="http://www.w3.org/2000/svg" width="56" height="56">'
+          '$effects$backdrop<g clip-path="url(#c)" $groupEffect>$rect</g></svg>';
+      final rgba = await _render(svg, _transforms.first);
+      const center = (28 * _side + 28) * _channels;
+      expect(rgba.sublist(center, center + _channels), [0, 255, 0, 255]);
+      expect(rgba.sublist(0, _channels), [255, 0, 0, 255]);
+      final display = parseSvg(data: svg).displayList!;
+      expect(display.groupEffects, hasLength(1));
+      expect(
+        display.commands.where((command) => command.kind == 2),
+        hasLength(1),
+      );
+    }
+  });
+
+  test('static clip replay checks group edges against independent compositing', () async {
     final baseline = gzip.decode(File(_baseline).readAsBytesSync());
     final png = await _makeImage();
     var maxDifference = 0;
@@ -319,6 +430,11 @@ void main() {
           '${content.replaceAll('IMAGE_DATA', png)}</svg>';
       for (final transform in _transforms) {
         final rgba = await _render(svg, transform);
+        final circle = _correctedGroups[entry.key];
+        final reference = circle == null
+            ? baseline
+            : await _correctedClipReference(svg, transform, circle);
+        final referenceOffset = circle == null ? offset : 0;
         final (scale, x, y) = transform;
         final probe =
             ((probeY * scale + y).floor() * _side +
@@ -333,13 +449,14 @@ void main() {
           var pixelDifference = 0;
           for (var channel = 0; channel < _channels; channel++) {
             final difference =
-                (rgba[i + channel] - baseline[offset + i + channel]).abs();
+                (rgba[i + channel] - reference[referenceOffset + i + channel])
+                    .abs();
             if (difference > pixelDifference) pixelDifference = difference;
           }
           if (pixelDifference > sampleMaximum) sampleMaximum = pixelDifference;
           if (pixelDifference != 0) {
             sampleChanged++;
-            if (!_atEdge(baseline, offset, i)) {
+            if (!_atEdge(reference, referenceOffset, i)) {
               interiorChanged++;
               if (pixelDifference > interiorMaximum) {
                 interiorMaximum = pixelDifference;
@@ -352,11 +469,9 @@ void main() {
             '最大 $interiorMaximum），最大通道差 $sampleMaximum';
         // ignore: avoid_print
         print(reason);
-        final edgesMayDiffer = _groupClipSemanticsChanged.contains(entry.key);
         if (interiorMaximum > _maxInteriorDifference ||
-            (!edgesMayDiffer &&
-                (sampleMaximum > _maxChannelDifference ||
-                    sampleChanged / (_side * _side) > _maxChangedFraction))) {
+            sampleMaximum > _maxChannelDifference ||
+            sampleChanged / (_side * _side) > _maxChangedFraction) {
           failures.add(reason);
         }
         if (sampleMaximum > maxDifference) maxDifference = sampleMaximum;
@@ -366,13 +481,8 @@ void main() {
     }
     // ignore: avoid_print
     print(
-      'HEAD RGBA: $changedPixels changed pixels, maximum channel delta $maxDifference',
+      'Reference RGBA: $changedPixels changed pixels, maximum channel delta $maxDifference',
     );
     expect(failures, isEmpty);
-    expect(
-      _samples.keys,
-      containsAll(_groupClipSemanticsChanged),
-      reason: '放宽边缘的样本名必须与样本表一致',
-    );
   });
 }

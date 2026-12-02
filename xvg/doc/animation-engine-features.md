@@ -8,14 +8,26 @@
 
 ## 结论速览
 
-- **静态路径**:usvg 解析,支持形状/渐变/clip/mask/pattern/内嵌位图;仍不渲染 `<text>`,但 **`Xvg`/`SvgImageProvider` 会将含 `<text>` 的源自动交给 Dart 引擎**（无动画时静止）；显式 `StaticXvg` 仍跳过文字。filter 只有 `feGaussianBlur`,mask/blur 不嵌套。
+- **静态路径**由 usvg 解析。原生复杂静态组件可走 CPU 预渲染。GPU 向量路径支持形状、渐变、clip、mask、pattern 和内嵌位图，滤镜支持 `feGaussianBlur`，mask 和 blur 按最近祖先生效。`Xvg` 和 `SvgImageProvider` 将含 `<text>` 的源交给 Dart 引擎，显式 `StaticXvg` 跳过文字。
 - **文字源的自动分发限制**:整个源改走 Dart 路径，因此不支持 pattern/marker，filter 只支持 blur（单个 `feGaussianBlur`、单独 CSS blur 及下文限定的透明 Figma 前缀链），无 textPath/嵌入字体；其它限制以本文件“动画路径”章节为准。
 - **动画路径**:原创 SMIL 引擎 + SVGator CSS 导出子集;支持 begin 值列表、数值与变换累加、组 opacity 合成与单行 `<tspan>`；事件类 begin 和 textPath 暂不支持。
 - **安全边界**:静态路径有输入/嵌套/引用链/CSS/展开预算,超限返回 Err;`<image href>` 只解析内嵌 `data:` URI。
 - **同步阻塞**:`parse_svg` 是同步 FRB 调用,不可信 SVG 建议放后台 isolate(见"其它展开预算与同步解析")。
 - **未实测平台**:Android/iOS、32 位、wasm 及无线程目标的栈行为均未实测。
 
-## 静态路径(Rust usvg → 显示列表 → `ui.Picture`)
+## 静态路径
+
+### 原生 CPU 预渲染
+
+- Android、iOS、macOS、Windows 和 Linux 的静态 SVG 组件在可见路径数达到 100 或计入曲线控制点与虚线估算的点数达到 15,000 时可交给 `resvg`。CPU 路径复用 usvg 树，支持 resvg 实现的矢量滤镜、嵌套遮罩和裁剪。Web、`SvgImageProvider` 与动画帧继续沿用各自的渲染路径。
+- 原生组件遇到至少 512 Ki 个 UTF-16 码元的源时，在后台 isolate 分块编码 UTF-8，随后由 Rust 直接读取暂存缓冲。UI isolate 只传递句柄和长度。
+- 含 `<image>` 或引用内嵌栅格资源的文档走 GPU 向量路径，继续支持 PNG、JPEG、GIF 和 WebP。GPU 可按原有规则生成可见分块位图缓存。
+- 原生单线程只栅格化可见视口，按物理像素整数尺寸返回预乘 RGBA。单张输出超过 24 MiB 或 8,192 px 边长限制时等比降低分辨率。作业共用 24 MiB 在途预算，等待可用预算后执行。临时图层估算超过 96 MiB 时异步回退 GPU。组件卸载会取消排队或丢弃在途结果，已就绪的未领取结果在 5 s 后归还预算；组件恢复时按当前尺寸重新提交 CPU 作业。
+- Android 用 SurfaceProducer 外部纹理，每个 Surface 最多 1,536 行。Surface 重建时重新提交仍显示的位图。其他原生平台每帧上传至多一条 256 KiB 条带，按整张位图先到先服务。解析树保留最近 8 项，原生像素缓存最多 32 MiB，回访时可直接提交或上传已有像素。
+- 两轴分辨率比均在 `[0.8, 1.25]` 内时复用当前位图。越界后等待 150 ms 稳定再更新，期间显示旧图。合成继续遵循 `fit`、`alignment`、`colorFilter`、`pixelSnap`，并裁剪到适配视口与组件边界的交集。
+- Android 默认只在 CPU 预渲染的加载和呈现阶段限制 Flutter 光栅线程的 CPU 亲和性，结束后恢复原掩码。发现多个 Flutter 光栅线程时跳过绑核。通过 `XvgCpuRaster.pinAndroidRasterThread` 可全局关闭。渲染期间暂留至少 1 MiB 的临时块，总暂留上限为 96 MiB，光栅化后交还系统分配器。Linux 和 Android 只对库自己的匿名输出映射调用 `MADV_DONTNEED`。荣耀上一轮测得的临时块回收幅度需按新释放方式重测。空闲输出缓冲满 5 s 释放，内存紧张时也会清理空闲缓冲和像素缓存。
+
+### GPU 向量路径（Rust usvg → 显示列表 → `ui.Picture`）
 
 支持:
 
@@ -26,7 +38,7 @@
 - `visibility:hidden/collapse` 跳过不可见的路径和图片，分组中的子元素可用 `visibility:visible` 覆盖继承值。
 - `<g>` 与元素的 `opacity`（含根 `<svg>`、嵌套）：按 usvg `Group.opacity` 保留成对的入层/出层命令，Dart 用 `saveLayer` 把组整体合成；重叠子元素、同一元素的填充与描边只应用一次 opacity。`fill-opacity`/`stroke-opacity` 保持 paint 级透明度，再与各层 opacity 相乘。
   - `opacity=0` 的子树直接跳过。普通 `opacity=1` 的分组直接绘制。
-  - `mix-blend-mode` 和 `isolation:isolate` 复用分组合成命令。带混合子元素的裁剪组使用独立背景，裁剪几何仍按分组共享；SVG 图片与外部画布的背景隔离。
+  - `mix-blend-mode` 和 `isolation:isolate` 复用分组合成命令。需要独立背景的裁剪、遮罩及高斯滤镜组先合成后代。遮罩与滤镜作用于这类分组的合成结果，SVG 图片与外部画布的背景隔离。
   - mask/pattern 子内容保留分组合成边界；图片包含在所属组内。
   - 无合成或裁剪边界的场景沿用扁平快路径，FRB 仍使用 SSE。
 - `<clipPath>`、`<mask>`、`<pattern>`。支持 `patternUnits`、`patternContentUnits`、`viewBox` 和 `patternTransform`，贴片原点由 shader 放置。
@@ -47,8 +59,9 @@
   - **图片视口裁剪**：静态与动画都裁到按 `fit`/`alignment` 映射后的 SVG 视口与组件边界的交集。忽略根 `overflow`，保留 `meet` 留边内的内容。
   - `onError` 仍在帧后通知，配置的 errorBuilder 生效；未配置错误处理时沿用 Dart 路径的空盒子及 FlutterError 上报。小源同步解析，大源或内嵌图片就绪前显示 Dart 路径的尺寸占位；theme 变化重绘，不重新解析或重复报告同一解析错误。
 - **filter 只做 `feGaussianBlur`**:`feColorMatrix`/`feComposite`/`feOffset`/`feBlend`/`feDropShadow`/光照类图元等全部列为后续工作,当前一律不生效(不是画错,是不画)。多图元滤镜链同样整体忽略。
-- **mask/blur 是"最近祖先优先",不支持嵌套叠加**:真要嵌套需要完整的图层树,而扁平显示列表刻意不做这层结构。多层祖先都声明 mask/filter 时只有最内层生效。clip **不受此限**——多个祖先的裁剪会正确求交集。
-- **静态路径的 clip 按分组输出（2026-11-26 起）**:Rust 在带 `clip-path` 的分组进出处输出入裁剪/出裁剪命令，裁剪几何在场景级表里只存一份，不再复制到每条路径；裁剪作用于分组的合成结果（与透明度层同时存在时，裁剪在层外），符合 CSS Masking 的合成顺序。此前逐路径在透明度层内裁剪，重叠图元在抗锯齿边缘会重复累积覆盖率。
+- **遮罩与模糊的继承**：常规叶子回放使用最近祖先的效果；需要隔离混合背景的分组应用自己的效果。任意嵌套遮罩和滤镜仍有限制。多个祖先的裁剪会求交集。
+- **静态分组裁剪**：裁剪几何存于场景级表。多笔绘制先合成，边缘覆盖率应用一次；单笔直接裁剪。已有的合成层可以承担该裁剪。
+- **GPU 位图缓存**：独立子树截图使用完整向量。屏幕合成按新旧适配视口映射旧瓦片，裁到当前视口；预算只能容纳新网格时回收旧网格，由向量填补生成中的区域。
 - **clip 内部的形状按并集处理**:把一个 `<clipPath>` 的所有子形状塞进同一条 `ui.Path`。重叠 + 反向绕向的极端情况下,非零环绕规则的结果与真正的布尔并集可能不同。
 - **`<clipPath>` 内部元素自身再带 `clip-path` 会被忽略**(clipPath 的 `clip-path` 属性本身是支持的,走 `build_clips` 递归)。
 - **遮罩矩形在有旋转时取的是变换后 4 角的轴对齐包围盒**,不是真正的旋转矩形。
@@ -143,7 +156,7 @@
 **视口与绘制**：
 
 - 几何、描边及字号接受无单位数字和 `px`、`pt`、`pc`、`mm`、`cm`、`in`、`em`、`ex`、`%`。百分比按最近 SVG 视口的用户空间宽、高或归一化对角线换算；字号百分比用继承字号，`ex` 用字体度量不可用时的 0.5em 回退。[SVG 2 坐标与单位](https://www.w3.org/TR/SVG2/coords.html)
-- 嵌套 SVG 以及 `<use>` 引用的 symbol/svg 建立自己的视口，应用 viewBox 与 preserveAspectRatio。默认裁剪到视口，`overflow="visible"` 可取消嵌套视口裁剪。`<switch>` 选第一个条件匹配的可绘制子元素，`systemLanguage` 以解析时平台语言为准。`<a>` 渲染内容及样式，图片模式下无链接交互。
+- 嵌套 SVG 以及 `<use>` 引用的 symbol/svg 建立自己的视口，应用 viewBox 与 preserveAspectRatio。默认裁剪到视口，`overflow="visible"` 可取消嵌套视口裁剪。`<switch>` 选第一个条件匹配的可绘制子元素。主 isolate 为 `systemLanguage` 获取语言快照，主线程和 worker 共用，文档缓存按语言区分。`<a>` 渲染内容及样式，图片模式下无链接交互。
 - `color` 可从属性或 CSS 继承，theme 提供最外层 `currentColor` 默认色。fill/stroke 支持 URL 后的回退色和 `inherit`，无效颜色声明保留原有有效值。支持继承的 `paint-order` 调整填充与描边顺序。
 - 裁剪支持 `clipPathUnits`、裁剪定义和形状自身的 `clip-path`。遮罩支持 `maskUnits`、`maskContentUnits` 以及显式区域；默认包围盒区域各边向外扩 10%。精确与近似路径均应用遮罩区域。[CSS Masking](https://www.w3.org/TR/css-masking-1/)
 - 内嵌栅格图片支持 preserveAspectRatio 的 `none`、对齐、`meet` 和 `slice`，默认 `xMidYMid meet`。

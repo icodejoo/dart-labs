@@ -51,6 +51,34 @@ void main() {
   setUp(cache.debugResetAsyncParsing);
   tearDown(cache.debugResetAsyncParsing);
 
+  test(
+    'worker keeps its locale snapshot and cache keys distinguish languages',
+    () async {
+      const branches =
+          '<switch><rect systemLanguage="zh" width="9" height="9"/>'
+          '<rect width="3" height="3"/></switch>';
+      final padding = List.filled(
+        documentParseWorkerNodeThreshold,
+        '<g/>',
+      ).join();
+      final source = '<svg>$branches$padding</svg>';
+      var language = 'zh-hant,zh,en';
+      cache.debugLanguageKey = () => language;
+      final pendingZh = cache.getOrParseAsync(source);
+      language = 'en-us,en';
+      final pendingEn = cache.getOrParseAsync(source);
+      expect(pendingEn, isNot(same(pendingZh)));
+      final (document: zh, hasImages: _) = await pendingZh;
+      final (document: en, hasImages: _) = await pendingEn;
+      expect(worker.debugRequestCount, 2);
+      expect(zh.root.children.first.children.single.attributes['width'], '9');
+      expect(en.root.children.first.children.single.attributes['width'], '3');
+      expect(cache.getOrParse(source).document, same(en));
+      language = 'zh-hant,zh,en';
+      expect(cache.getOrParse(source).document, same(zh));
+    },
+  );
+
   test('opening tag estimate handles XML syntax and self-closing tags', () {
     expect(estimateDocumentParseNodeCount(''), 0);
     expect(estimateDocumentParseNodeCount('<'), 0);

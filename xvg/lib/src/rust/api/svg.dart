@@ -7,11 +7,12 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `append_clip_geometry`, `append_mapped_points`, `append_segments`, `append_subtree_commands`, `append`, `argb`, `blend_index`, `build_clips_at_depth`, `build_clips`, `build_gradient`, `build_mask_at_depth`, `build_mask`, `build_pattern`, `charge_clips`, `charge_subtree`, `charge`, `check_xml_depth`, `check`, `checked_styles`, `children_blend`, `close_opacity_layer`, `collect_draw_path`, `collect_scene`, `collect`, `concat`, `convert_gradient_stops`, `convert_image`, `convert_path`, `css_compound_certain`, `css_compound_matches`, `css_declarations_certain`, `css_ident`, `css_parts_match`, `css_selector_parts`, `css_space`, `css_string_end`, `current_color_insertion`, `empty`, `extend_inherited`, `extra_stroke_points`, `finish_commands`, `finish`, `flutter_blur_bounds`, `for_tree`, `gaussian_blur_of`, `hull`, `include`, `indexed_command`, `insert_cells`, `is_small_fill_rect`, `limit_scene_reference_depth`, `limit_source_depth`, `local_urls`, `map`, `mapped_points_are_finite`, `merge_cells`, `merge_eligible`, `merge_points`, `new`, `new`, `overlaps`, `paint_argb`, `parse_default_viewport`, `parse_svg_document`, `parse_xml`, `prepare_path_geometry`, `primary`, `qualifies_for_merge`, `reaches_drawable_threshold`, `reset`, `resolve_paint`, `same_merge_paint`, `scan_css`, `some_if_present`, `source_reference_graph`, `spread_to_u8`, `stop_rgb`, `stroke_flags`, `stroke_outset`, `stroke_scale`, `svg_start_tag_insert`, `token_matrix`, `transform_to_vec6`, `try_append`, `try_scene_from_tree`, `union`, `usvg_options`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ClipCost`, `DrawRun`, `ExpansionBudget`, `GuardCss`, `Inherited`, `MergeBox`, `MergeRunLimits`, `MergeShape`, `PathGeometry`, `SceneBounds`, `SceneMerge`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`
-// These functions are ignored (category: IgnoreBecauseExplicitAttribute): `append`, `end_run`
-// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`, `default`, `default`, `default`, `default`
+import 'raster.dart';
+
+// These functions are ignored because they are not marked as `pub`: `append_clip_geometry`, `append_mapped_points`, `append_segments`, `append_subtree_commands`, `argb`, `blend_index`, `build_clips_at_depth`, `build_clips`, `build_gradient`, `build_mask_at_depth`, `build_mask`, `build_pattern`, `charge_clips`, `charge_subtree`, `charge`, `check_xml_depth`, `check`, `checked_styles`, `children_blend`, `close_opacity_layer`, `collect_draw_path`, `collect`, `concat`, `convert_gradient_stops`, `convert_image`, `convert_path`, `css_compound_certain`, `css_compound_matches`, `css_declarations_certain`, `css_ident`, `css_parts_match`, `css_selector_parts`, `css_space`, `css_string_end`, `current_color_insertion`, `empty`, `extend_inherited`, `finish_commands`, `finish`, `flutter_blur_bounds`, `gaussian_blur_of`, `has_only_css_filters`, `include_dash_caps`, `include`, `indexed_command`, `limit_scene_reference_depth`, `limit_source_depth`, `local_urls`, `map`, `multiple_paints`, `paint_argb`, `parse_default_viewport`, `parse_svg_document`, `parse_xml`, `prepare_path_geometry`, `primary`, `raster_path_points`, `raster_supported`, `reaches_raster_threshold`, `resolve_paint`, `scan_css`, `some_if_present`, `source_reference_graph`, `spread_to_u8`, `stop_rgb`, `stroke_flags`, `stroke_scale`, `svg_start_tag_insert`, `token_matrix`, `transform_to_vec6`, `try_scene_from_tree`, `usvg_options`, `with_svg_tree`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ClipCost`, `ExpansionBudget`, `GuardCss`, `Inherited`, `PathGeometry`, `SceneBounds`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`
+// These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`, `default`, `default`, `default`
 
 /// Parses [data] (SVG markup) into an [SvgScene]. Errors return a message.
 ///
@@ -32,32 +33,48 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 /// `color` 属性级联解析，缺省时回退黑色），所以设置该参数时会在解析前给根
 /// `<svg>` 元素注入 `color="#RRGGBB"` 属性，借用 usvg 已有的级联机制解析；
 /// 若根节点已显式声明 `color`，则保留不覆盖。
-/// [allow_path_merge] 仅在当前渲染器已通过像素自检时开启合并。
 ///
 /// Example:
 /// ```dart
 /// final scene = parseSvg(data: '<svg .../>', currentColor: 0xFFFF7A00);
 /// ```
-SvgScene parseSvg({
+SvgScene parseSvg({required String data, int? currentColor}) => RustLib
+    .instance
+    .api
+    .crateApiSvgParseSvg(data: data, currentColor: currentColor);
+
+/// Prepares either a native raster source or a GPU scene. / 准备原生预渲染源或 GPU 场景。
+PreparedSvg prepareSvg({
   required String data,
   int? currentColor,
-  bool allowPathMerge = false,
-}) => RustLib.instance.api.crateApiSvgParseSvgWithMergePolicy(
+  required int minPaths,
+  required int minPoints,
+}) => RustLib.instance.api.crateApiSvgPrepareSvg(
   data: data,
   currentColor: currentColor,
-  allowPathMerge: allowPathMerge,
+  minPaths: minPaths,
+  minPoints: minPoints,
+);
+
+/// Prepares a static SVG on an FRB worker. / 在 FRB 工作线程准备静态 SVG。
+Future<PreparedSvg> prepareSvgAsync({
+  required String data,
+  int? currentColor,
+  required int minPaths,
+  required int minPoints,
+}) => RustLib.instance.api.crateApiSvgPrepareSvgAsync(
+  data: data,
+  currentColor: currentColor,
+  minPaths: minPaths,
+  minPoints: minPoints,
 );
 
 /// 在 FRB worker 上解析 SVG，参数、返回值和错误语义与 `parseSvg` 相同。
-Future<SvgScene> parseSvgAsync({
-  required String data,
-  int? currentColor,
-  bool allowPathMerge = false,
-}) => RustLib.instance.api.crateApiSvgParseSvgAsyncWithMergePolicy(
-  data: data,
-  currentColor: currentColor,
-  allowPathMerge: allowPathMerge,
-);
+Future<SvgScene> parseSvgAsync({required String data, int? currentColor}) =>
+    RustLib.instance.api.crateApiSvgParseSvgAsync(
+      data: data,
+      currentColor: currentColor,
+    );
 
 /// Parses any CSS3/SVG colour string (`red`, `cornflowerblue`, `#RGB`,
 /// `#RRGGBB`, `rgb()`, `rgba()`, `hsl()`, ...) into RGBA bytes, or returns
@@ -181,7 +198,7 @@ class SvgClip {
           evenOdd == other.evenOdd;
 }
 
-/// 静态显示列表命令：0 路径、1 图片、2 合成入层、3 出层、4 入裁剪、5 出裁剪。
+/// 静态显示列表命令：0 路径、1 图片、2 合成入层、3 出层、4 入裁剪、5 出裁剪、6 入效果、7 出效果。
 class SvgCommand {
   /// 命令类型。
   final int kind;
@@ -255,10 +272,18 @@ class SvgDisplayList {
   /// 已转到场景坐标的裁剪区域，由裁剪命令按下标引用。
   final List<SvgClip> clips;
 
-  const SvgDisplayList({required this.commands, required this.clips});
+  /// Effects applied to an entire composed group. / 作用于整组已合成内容的效果。
+  final List<SvgEffects> groupEffects;
+
+  const SvgDisplayList({
+    required this.commands,
+    required this.clips,
+    required this.groupEffects,
+  });
 
   @override
-  int get hashCode => commands.hashCode ^ clips.hashCode;
+  int get hashCode =>
+      commands.hashCode ^ clips.hashCode ^ groupEffects.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -266,7 +291,8 @@ class SvgDisplayList {
       other is SvgDisplayList &&
           runtimeType == other.runtimeType &&
           commands == other.commands &&
-          clips == other.clips;
+          clips == other.clips &&
+          groupEffects == other.groupEffects;
 }
 
 /// Bundles the clip/mask/blur/pattern fields that only apply to a minority of
