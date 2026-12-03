@@ -3,6 +3,7 @@
 use crate::api::raster::{SvgRasterDelivery, SvgRasterMapping, SvgRasterPixels, SvgRasterSource};
 use resvg::tiny_skia::{PixmapMut, Transform, BYTES_PER_PIXEL};
 use std::collections::VecDeque;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
@@ -64,6 +65,78 @@ const FAILED: u8 = 1 << 4;
 /// A lease awaiting synchronous claim. / 等待同步领取的租约。
 type PendingPixels = (Instant, Pixels);
 
+/// A tree registered with the worker until its last client leaves. / 保留在工作线程直到最后一个使用者离开的解析树。
+pub(crate) struct RasterTree {
+    /// Client reference to the worker's tree storage. / 指向工作线程树存储的使用者引用。
+    storage: Option<Arc<TreeStorage>>,
+    /// Shared worker, when it could be started. / 成功启动时复用的工作线程。
+    owner: Option<&'static Worker>,
+}
+
+/// Owns the allocations traversed during tree destruction. / 持有析构时需要遍历的解析树分配。
+struct TreeStorage {
+    /// Parsed SVG allocations. / 已解析的 SVG 分配。
+    tree: usvg::Tree,
+    /// Observes destruction after the actual tree has been dropped. / 在解析树实际析构后观察释放。
+    #[cfg(test)]
+    _dropped: Option<DropWitness>,
+}
+
+impl RasterTree {
+    /// Registers storage while the tree is live, before a release can be requested. / 在树存活期间注册存储，先于任何释放请求。
+    pub(crate) fn new(tree: usvg::Tree) -> Self {
+        Self::register(TreeStorage {
+            tree,
+            #[cfg(test)]
+            _dropped: None,
+        })
+    }
+
+    /// Gives the raster worker one independent storage reference. / 让光栅工作线程持有一份独立存储引用。
+    fn register(storage: TreeStorage) -> Self {
+        let storage = Arc::new(storage);
+        let owner = worker().ok().map(Arc::as_ref);
+        if let Some(owner) = owner {
+            owner.state.lock().unwrap().new_trees.push(storage.clone());
+        }
+        Self {
+            storage: Some(storage),
+            owner,
+        }
+    }
+}
+
+impl Deref for RasterTree {
+    type Target = usvg::Tree;
+
+    /// Borrows the immutable tree while its client is alive. / 在使用者存活期间借用不可变解析树。
+    fn deref(&self) -> &Self::Target {
+        &self.storage.as_ref().unwrap().tree
+    }
+}
+
+impl Drop for RasterTree {
+    /// Surrenders the client reference before waking the reclaimer. / 先交还使用者引用，再唤醒回收线程。
+    fn drop(&mut self) {
+        if let Some(owner) = self.owner {
+            drop(self.storage.take());
+            owner.request_reclaim();
+        }
+    }
+}
+
+/// Reports the thread that freed the tree. / 报告释放解析树的线程。
+#[cfg(test)]
+struct DropWitness(std::sync::mpsc::Sender<std::thread::ThreadId>);
+
+#[cfg(test)]
+impl Drop for DropWitness {
+    /// Sends the destructor's thread ID. / 发送执行析构的线程编号。
+    fn drop(&mut self) {
+        let _ = self.0.send(std::thread::current().id());
+    }
+}
+
 /// Cancellation and presentation state shared with the worker. / 与工作线程共享的取消和呈现状态。
 #[derive(Default)]
 struct Control {
@@ -124,7 +197,7 @@ impl Job {
                 .pending
                 .iter()
                 .position(|r| Arc::ptr_eq(&r.control, &self.control));
-            index.and_then(|index| state.pending.remove(index))
+            index.and_then(|index| state.remove_pending(index))
         };
         drop(removed);
         let pixels = self.control.pixels.lock().unwrap().take();
@@ -179,7 +252,7 @@ fn band_bytes(width: u32, height: u32, rows: u32) -> Result<usize, String> {
 /// A queued raster or cache replay request. / 等待光栅化或缓存重放的请求。
 struct Request {
     /// Shared parsed document and its intrinsic viewport. / 共享解析树及其固有视口。
-    tree: Arc<usvg::Tree>,
+    tree: Arc<RasterTree>,
     viewport: usvg::Size,
     /// Pixel mapping and validated byte count. / 像素映射及已校验的字节数。
     mapping: SvgRasterMapping,
@@ -199,18 +272,33 @@ struct Queue {
     /// Bytes reserved by admitted work. / 已准入作业预留的字节数。
     used: usize,
     /// Allocations returned by the last consumer. / 由最后一个消费者归还的分配。
-    returned: Vec<Buffer>,
+    returned: Vec<Arc<Buffer>>,
     /// Releases retained storage on the worker. / 请求工作线程释放保留存储。
     trim: bool,
+    /// Newly registered storage to move into the worker's registry. / 等待转入工作线程登记表的新树存储。
+    new_trees: Vec<Arc<TreeStorage>>,
+    /// Number of earlier requests ahead of the single pending sweep. / 单个待执行清扫之前还有多少既有请求。
+    sweep_after: Option<usize>,
 }
 
 impl Queue {
+    /// Removes a request and keeps the sweep behind the original requests. / 移除请求并保持清扫排在原有请求之后。
+    fn remove_pending(&mut self, index: usize) -> Option<Request> {
+        let request = self.pending.remove(index)?;
+        if let Some(remaining) = &mut self.sweep_after {
+            if index < *remaining {
+                *remaining -= 1;
+            }
+        }
+        Some(request)
+    }
+
     /// Admits the first job whose turn and budget have arrived. / 队首获得预算后放行。
     fn take_ready(&mut self) -> Option<Request> {
         if self.pending.front()?.bytes > OUTPUT_BUDGET - self.used {
             return None;
         }
-        let request = self.pending.pop_front()?;
+        let request = self.remove_pending(0)?;
         self.used += request.bytes;
         Some(request)
     }
@@ -246,11 +334,7 @@ impl Drop for Pixels {
     fn drop(&mut self) {
         let mut state = self.worker.state.lock().unwrap();
         state.used -= self.reserved;
-        if let Some(buffer) = self
-            .buffer
-            .take()
-            .and_then(|buffer| Arc::try_unwrap(buffer).ok())
-        {
+        if let Some(buffer) = self.buffer.take() {
             state.returned.push(buffer);
         }
         self.worker.changed.notify_one();
@@ -260,7 +344,7 @@ impl Drop for Pixels {
 /// Holds recent output without retaining the parsed tree itself. / 保存近期输出且不延长解析树的生命周期。
 struct CachedBitmap {
     /// Weak identity prevents reuse of the tree's address. / 弱引用标识防止树地址被复用。
-    tree: Weak<usvg::Tree>,
+    tree: Weak<RasterTree>,
     /// Exact window and physical mapping of this output. / 输出对应的准确窗口及物理映射。
     mapping: SvgRasterMapping,
     /// Immutable pixels until overwritten or evicted. / 不可变像素，直到替换或淘汰。
@@ -269,6 +353,22 @@ struct CachedBitmap {
 
 /// The ready worker or its startup failure. / 已启动的工作线程或启动错误。
 static WORKER: OnceLock<Result<Arc<Worker>, String>> = OnceLock::new();
+
+/// Starts the shared raster worker on first use. / 首次使用时启动共享光栅工作线程。
+fn worker() -> Result<&'static Arc<Worker>, &'static String> {
+    WORKER
+        .get_or_init(|| {
+            let worker = Arc::new(Worker::default());
+            let run = worker.clone();
+            std::thread::Builder::new()
+                .name("xvg-raster".into())
+                .stack_size(crate::api::svg::STYLESHEET_STACK_BYTES)
+                .spawn(move || run.run())
+                .map_err(|e| format!("Cannot start SVG raster worker: {e}"))?;
+            Ok(worker)
+        })
+        .as_ref()
+}
 
 /// Requests immediate reclamation of idle buffers and the bitmap cache. / 请求立即回收空闲缓冲及位图缓存。
 pub(crate) fn trim() {
@@ -299,19 +399,7 @@ pub(crate) fn submit(
     };
     #[cfg(not(target_os = "android"))]
     let _ = (surface_batch, band_rows, pin_raster_thread);
-    let worker = WORKER
-        .get_or_init(|| {
-            let worker = Arc::new(Worker::default());
-            let run = worker.clone();
-            std::thread::Builder::new()
-                .name("xvg-raster".into())
-                .stack_size(crate::api::svg::STYLESHEET_STACK_BYTES)
-                .spawn(move || run.run())
-                .map_err(|e| format!("Cannot start SVG raster worker: {e}"))?;
-            Ok(worker)
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
+    let worker = worker().map_err(Clone::clone)?;
     let control = Arc::new(Control::default());
     worker.state.lock().unwrap().pending.push_back(Request {
         tree: source.tree.clone(),
@@ -330,11 +418,21 @@ pub(crate) fn submit(
 }
 
 impl Worker {
+    /// Coalesces any number of released trees into one queued sweep. / 把任意数量的树释放合并成一次排队清扫。
+    fn request_reclaim(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.sweep_after.is_none() {
+            state.sweep_after = Some(state.pending.len());
+            self.changed.notify_one();
+        }
+    }
+
     /// Schedules queued work, unclaimed-result expiration and idle eviction. / 调度排队作业、未领取结果到期及空闲淘汰。
     fn run(self: Arc<Self>) {
         lower_priority();
         let mut spare: Option<(Instant, Buffer)> = None;
         let mut cache = VecDeque::<CachedBitmap>::new();
+        let mut trees = Vec::<Arc<TreeStorage>>::new();
         let mut expirations = VecDeque::<(Instant, Weak<Control>)>::new();
         loop {
             let now = Instant::now();
@@ -357,10 +455,20 @@ impl Worker {
             .into_iter()
             .flatten()
             .min();
-            let (request, returned, trim) = {
+            let (request, returned, trim, sweep) = {
                 let mut state = self.state.lock().unwrap();
-                let request = state.take_ready();
-                if request.is_none() && state.returned.is_empty() && !state.trim {
+                let request = if state.sweep_after == Some(0) {
+                    None
+                } else {
+                    state.take_ready()
+                };
+                let sweep = if request.is_none() && state.sweep_after.take().is_some() {
+                    Some(std::mem::take(&mut state.new_trees))
+                } else {
+                    None
+                };
+                if request.is_none() && state.returned.is_empty() && !state.trim && sweep.is_none()
+                {
                     if let Some(deadline) = deadline {
                         drop(
                             self.changed
@@ -376,14 +484,27 @@ impl Worker {
                     request,
                     std::mem::take(&mut state.returned),
                     std::mem::take(&mut state.trim),
+                    sweep,
                 )
             };
+            if let Some(new_trees) = sweep {
+                trees.extend(new_trees);
+                #[cfg(target_os = "android")]
+                let registered = trees.len();
+                // UI clients have surrendered their references before notifying us. / UI 使用者先交还引用，再通知工作线程。
+                trees.retain(|tree| Arc::strong_count(tree) > 1);
+                // The allocator would otherwise return these pages during a later UI-thread allocation. / 否则分配器会在之后 UI 线程分配时归还这些页。
+                #[cfg(target_os = "android")]
+                if trees.len() < registered {
+                    android::purge_freed_heap();
+                }
+            }
             if trim {
                 spare = None;
                 cache.clear();
                 drop(returned);
             } else {
-                for mut buffer in returned {
+                for mut buffer in returned.into_iter().filter_map(Arc::into_inner) {
                     if spare
                         .as_ref()
                         .is_none_or(|(_, old)| old.capacity() < buffer.capacity())
@@ -425,6 +546,9 @@ impl Worker {
                 _ => DISCARDED,
             };
             request.control.status.store(status, Ordering::Release);
+            // Rendering frees large layer pixmaps through the allocator as well. / 渲染同样会经分配器释放大块图层像素。
+            #[cfg(target_os = "android")]
+            android::purge_freed_heap();
         }
     }
 
@@ -614,6 +738,35 @@ mod tests {
         let tree = usvg::Tree::from_str(xml, &usvg::Options::default()).unwrap();
         let size = tree.size();
         SvgRasterSource::new(tree, size, false)
+    }
+
+    /// Keeps a large tree alive until the last client leaves and frees it on the raster worker. / 大树随最后一个使用者离开才由光栅工作线程释放。
+    #[test]
+    fn last_tree_owner_reclaims_storage_on_raster_worker() {
+        let _serial = SERIAL.lock().unwrap();
+        const NODES: usize = 4096;
+        const SVG_START: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'>";
+        const RECT: &str = "<rect width='8' height='8'/>";
+        let svg = format!("{SVG_START}{}</svg>", RECT.repeat(NODES));
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+        assert_eq!(tree.root().children().len(), NODES);
+        let (sender, dropped) = std::sync::mpsc::channel();
+        let tree = Arc::new(RasterTree::register(TreeStorage {
+            tree,
+            _dropped: Some(DropWitness(sender)),
+        }));
+        let client = tree.clone();
+        drop(tree);
+        assert_eq!(
+            dropped.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Empty)
+        );
+        assert_eq!(client.root().children().len(), NODES);
+
+        let caller = std::thread::current().id();
+        drop(client);
+        let destructor = dropped.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert_ne!(destructor, caller);
     }
 
     /// Produces a direct pixel mapping with no offset. / 构造无偏移的直接像素映射。

@@ -830,3 +830,150 @@ P2 按约 17 ms、每批至多 4 MiB 渐进回收，长图 >8.3 ms 轮数 1→8�
 正式实现建议保留 Android 外部纹理路径，多 Surface 用固定尺寸提前挂载，作为有实测依据的候选。RASTER 绑核限于荣耀机型实验开关。F4 保留 VF4 的释放时点和独立内存监测，当前渐进回收和常驻复用池都没有整窗收益。60 Hz 的单 Surface UI 尾部风险仍需纳入验收。
 
 四份 Perfetto 压缩包共 120.0 MB，记录的最低可用提交内存 4.16 GiB。荣耀保持 transport 1，受中止的补采不计入测量。
+
+## 0.4.0 正式版荣耀主线程长段（Perfetto）
+
+荣耀 STG-AL00（Android 12，60.000 Hz，Impeller OpenGLES），正式版为 `2806d1a2` 的 profile APK，内置 arm64 `libxvg.so` 697,816 B。先抓原版 APK，再只在 benchmark 入口追加计量窗起点和 FRB 墙钟时间记录。两者使用同一份 Rust 库，诊断入口用 Timeline 事件和直接墙钟记录。VF5 使用归档的 `app-profile-honor-r6.apk` 和对应最终计划的样本配置，使用相同宽度和刷新率。VF5 的三档都是单 Surface，沿用 VF4 的选项。VF5 的本次观察窗延长至 3.05 s，保留原 affinity 计划的恢复时点，关闭 runner 内存采样。正式版和 VF5 均丢弃每个进程的第一轮热身。
+
+Perfetto 采集 `sched_switch`、`sched_waking`、`cpu_frequency` 及 `gfx/view/sched/dalvik`。由 `--ez trace-systrace true` 记录 Flutter Engine、Dart VM 和 Flutter framework 的 Timeline 区间。两版都在 Android 平台线程执行 Flutter UI。用 Perfetto `clock_snapshot` 将 benchmark 的装载边界映射到同一 trace 时钟，该边界只用来裁出 3 秒窗口。帧指标直接查 Perfetto，整段取有 `Animator::Render` 的 `Animator::BeginFrame`，另量绘制回调起点至 `PAINT (root)` 结束，后者覆盖 build/layout/paint。缺口由相邻绘制帧的启动时间按同一刷新周期折算，`PipelineFull` 仍作为单独事件追踪。这些缺口反映试验内的 Flutter UI 帧节拍。
+
+### VF5 同口径对照
+
+每档 10 对，按同档的 5 轮组在两 APK 间交替，第二组反转启动顺序。三档合并用双侧精确 Wilcoxon 符号秩检验。数值顺序为 VF5 → 0.4.0，峰值指 3 秒窗内逐轮最大值。
+
+| 样本 | 整段 UI 峰值中位数（ms） | 整段 UI 最大值（ms） | build/layout/paint 峰值中位数（ms） | 缺口 |
+|---|---:|---:|---:|---:|
+| web-481/104 | 5.71 → 7.79 | 7.58 → 10.17 | 1.83 → 2.34 | 2 → 1 |
+| web-543/104 | 5.47 → 7.15 | 10.36 → 26.19 | 2.50 → 2.35 | 2 → 4 |
+| web-544/360 | 5.92 → 5.75 | 9.41 → 26.87 | 2.05 → 2.34 | 5 → 4 |
+| 合计 30 对 | 5.88 → 6.58 | 10.36 → 26.87 | 2.08 → 2.34 | 9 → 9 |
+
+整段 UI 峰值的配对差中位数 +0.624 ms，`p=.02623`，在本次 60 Hz 样本上检出上升。build/layout/paint 峰值的配对差中位数 +0.277 ms，`p=.08794`。缺口 `p=1`。60 Hz 结果与先前 90 Hz 的 VF5 55 对各自适用。两套 benchmark 的转圈代码和图稿布局取整仍有差异，比较覆盖整个加载流程。
+
+### 已定位的时间段
+
+- web-544/360 的 26.867 ms 帧中，`POST_FRAME` 23.22 ms，其中 FRB `SvgRasterJob_poll` 23.101 ms。该调用全程在 CPU 3、300 MHz 的 `Running` 区间内。Rust worker 同时在 CPU 7、2.4 GHz 上跑；光栅线程在 CPU 6、2.4 GHz 上实际运行 1.82 ms。
+- web-543/104 的 26.190 ms 帧主要落在绘制前的第一个 `Dart_InvokeClosure`（24.409 ms）。UI Running 25.14 ms，Runnable 1.05 ms，多数时间记在 CPU 0、300 MHz。实际绘制回调 1.445 ms，`PAINT` 0.243 ms，`COMPOSITING` 0.877 ms。此帧位于 worker 完成窗之外，帧内没有长 FRB 事件。
+- 同一捕获口径下，1.0–2.5 ms 的数个 `poll()` 主要消耗在 Runnable 排队。web-543/104 另外一次 7.423 ms `poll()` 全程 Running。最长样本排除了可见的调度让出、休眠或 D 状态锁等候。`Job::poll` 读原子状态，FRB 外层有不带写入的 opaque 读锁，worker 也不持有该 opaque 句柄。完整 23.101 ms 发生在 FFI 包装计时区间，仍需区分用户态指令、同核中断和能在 Running 中处理的缺页。
+
+### 长帧逐帧分解
+
+正式测量和补采合计记录 11 条计分窗内超过 11.1 ms 的帧，其中 web-544/360 和 web-481/104 共 10 条。表中核写为 `核@MHz×运行毫秒`，长帧时间为整个 Flutter Engine UI 段。表内嵌套区间不可相加。空白核表示该线程在该帧没有 Running 时间。原版 pilot 的两条按完整 trace 中的 COMPOSITING 尖峰识别，对应 benchmark 第 3、7 对的 24.64、28.35 ms。
+
+| trace 名 / 轮 | 帧 ms | Running / Runnable / S / D（ms） | UI | Rust worker | 1.raster | Flutter/Dart 区间（ms） |
+|---|---:|---:|---|---|---|---|
+| pilot-web-544-360 / 3 | 24.88 | 24.85 / 0.03 / 0.00 / 0.00 | 3@941×15.85, 3@1517×8.99 | — | — | Dart_InvokeClosure 24.09，COMPOSITING 23.50，Dart_InvokeClosure 0.61，PAINT 0.25，FINALIZE TREE 0.02，POST_FRAME 0.01，LAYOUT 0.01 |
+| pilot-web-544-360 / 7 | 28.66 | 27.64 / 1.02 / 0.00 / 0.00 | 0@691×17.58, 3@691×7.41, 3@1517×2.65 | — | 4@300×0.44 | Dart_InvokeClosure 27.63，COMPOSITING 26.58，Dart_InvokeClosure 0.82，PAINT 0.45，LAYOUT 0.02，FINALIZE TREE 0.02，POST_FRAME 0.01 |
+| ab-1-web-481-104-formal / 3 | 14.70 | 14.60 / 0.10 / 0.00 / 0.00 | 0@691×14.60 | — | 7@300×5.46 | Dart_InvokeClosure 12.90，Dart_InvokeClosure 1.59，COMPOSITING 0.87，PAINT 0.27，FINALIZE TREE 0.03，POST_FRAME 0.02，LAYOUT 0.02 |
+| ab-1-web-544-360-formal / 5 | 29.39 | 28.86 / 0.52 / 0.00 / 0.00 | 0@300×18.38, 0@1517×10.49 | — | 5@300×4.12 | Dart_InvokeClosure 28.09，PAINT 27.07，Dart_InvokeClosure 0.94，COMPOSITING 0.41，LAYOUT 0.03，FINALIZE TREE 0.02，POST_FRAME 0.01 |
+| ab-2-web-481-104-formal / 1 | 11.93 | 11.93 / 0.00 / 0.00 / 0.00 | 1@941×9.03, 1@691×2.90 | — | — | Dart_InvokeClosure 10.37，Dart_InvokeClosure 1.36，COMPOSITING 0.58，PAINT 0.31，FINALIZE TREE 0.02，POST_FRAME 0.02，LAYOUT 0.02 |
+| ab-2-web-544-360-formal / 2 | 16.12 | 15.79 / 0.33 / 0.00 / 0.00 | 2@300×12.72, 3@300×3.07 | — | 4@300×4.91 | Dart_InvokeClosure 14.62，COMPOSITING 13.32，Dart_InvokeClosure 1.09，PAINT 0.42，FINALIZE TREE 0.05，POST_FRAME 0.04，LAYOUT 0.04 |
+| compare-1-web-543-104-formal / 5 | 26.19 | 25.14 / 1.05 / 0.00 / 0.00 | 0@300×22.38, 0@1517×2.55, 1@1517×0.21 | — | 4@300×2.94 | Dart_InvokeClosure 24.41，Dart_InvokeClosure 1.45，COMPOSITING 0.88，PAINT 0.24，FINALIZE TREE 0.02，POST_FRAME 0.01，LAYOUT 0.01 |
+| compare-1-web-544-360-formal / 2 | 26.87 | 26.87 / 0.00 / 0.00 / 0.00 | 3@300×26.87 | 7@2400×26.87 | 6@2400×1.82 | Dart_InvokeClosure 25.67，POST_FRAME 23.22，COMPOSITING 0.91，Dart_InvokeClosure 0.80，PAINT 0.41，FINALIZE TREE 0.05，LAYOUT 0.04，SvgRasterJob_poll 23.10 |
+| detail-web-481-104-10-light / 1 | 13.45 | 13.21 / 0.23 / 0.00 / 0.00 | 1@300×11.95, 6@2400×1.26 | 7@2400×13.45 | — | Dart_InvokeClosure 12.20，PAINT 11.48，Dart_InvokeClosure 0.79，COMPOSITING 0.15，POST_FRAME 0.06，LAYOUT 0.03，FINALIZE TREE 0.01 |
+| detail-web-481-104-10-light / 3 | 16.11 | 15.89 / 0.21 / 0.00 / 0.00 | 2@941×8.24, 2@300×7.66 | — | 7@300×0.93 | Dart_InvokeClosure 14.46，COMPOSITING 13.15，Dart_InvokeClosure 1.10，PAINT 0.52，LAYOUT 0.03，FINALIZE TREE 0.02，POST_FRAME 0.02 |
+| detail-web-544-360-5 / 5 | 28.22 | 28.19 / 0.03 / 0.00 / 0.00 | 3@691×23.76, 3@1517×4.42 | 7@2400×28.20 | 6@2400×2.11 | Dart_InvokeClosure 27.23，POST_FRAME 26.07，Dart_InvokeClosure 0.80，COMPOSITING 0.51，PAINT 0.26，FINALIZE TREE 0.02，LAYOUT 0.02，SvgRasterJob_poll 26.00 |
+
+这些帧的长段分别落在 `COMPOSITING`、`PAINT`、绘制前 Dart 回调和 `POST_FRAME` 中的 `poll()`。切片内的普通 layout 大多很短。xvg MethodChannel 用于纹理组创建和释放。Android 成功提交 Surface 后直接报告 `posted`，`claim` 用于 Dart 上传像素的路径。原版加载帧表没有观察到覆盖长段的 xvg MethodChannel 或 GC。每轮边界的 `setState` 由 `xvg.trial.cpu` 或 `xvg.trial.control` 标记，Flutter 有脏组件时单独记录 `BUILD`。
+
+采样到的 Rust worker 是 `nice 10` 且实际执行 `queueBuffer` 的线程，Android/JNI 附着后可显示为 `Thread-*`。正式对照 30 轮中，从 Rust 提交到 `presented()`，`1.raster` 实际 Running 时间的 98.2% 在 4–7 核，worker 的 97.3% 在 4–7 核。此统计窗包含亲和性刚设定前和归还后的边界。额外 `/proc` 快照实测 `1.raster` 掩码从 `0-7` 收到 `4-7`，再回到 `0-7`。逐帧表列实际运行核和频率，掩码只在快照时点得到验证。源代码和现场均观察到提前挂载纹理、固定布局重绘与呈现后归还亲和性。
+
+### 内核时间、合成和轮间销毁
+
+web-544/360 的扩展 ftrace 在第 5 对复现 26.005 ms `poll()`。UI 在 CPU 3 上 Running 25.973 ms、Runnable 0.032 ms，S/D 均为零。该核相关硬中断和软中断共 0.558 ms。荣耀为 Android `user` 构建，已请求 syscall 与 fault tracepoint，现场没有对应事件。Android Perfetto 的 syscall 记录需要 `userdebug`。[Perfetto System calls](https://perfetto.dev/docs/data-sources/syscalls)
+
+另编同一原版 Rust 库的诊断 APK，在 FRB 调用前后读取 UI 线程 `getrusage(RUSAGE_THREAD)`。10 轮中第 6 轮的 `poll()` 用时 31.545 ms，Running 31.456 ms、Runnable 0.089 ms。线程用户态增加 0.789 ms，内核态增加 29.768 ms，轻、重缺页均增加 0。第 2 轮另一次 2.599 ms `poll()` 的 Perfetto Runnable 为 2.332 ms。结论是 20–30 ms 级异常主要是调用期间的在核执行，已复现样本中额外观测到内核 CPU，缺页和阻塞等待未解释该样本。具体内核路径在零售系统上未能区分，两个原版长调用的缺页未获得独立计数。
+
+下表是额外打点对照，另列于发版 APK 的 11 条长帧之外。第 4、10 轮的大部分合成时间位于 xvg 的 `addToScene` 之外。第 5 轮在 xvg 提交图层的 20.44 ms 中，仅 0.014 ms 落在变换和可见窗口计算，剩余落在纹理层提交所在区间。该段可单独验证可见几何与图稿纹理未变时复用已提交的纹理子树，父变换或换图仍走正常更新。
+
+| trace 名 / 轮 | 帧 ms | Running / Runnable / S / D（ms） | UI | Rust worker | 1.raster | Flutter/Dart 区间（ms） |
+|---|---:|---:|---|---|---|---|
+| phase-web-544-360-10-usage / 3 | 12.96 | 7.46 / 5.50 / 0.00 / 0.00 | 3@300×4.00, 1@300×3.45 | — | 5@300×5.79 | Dart_InvokeClosure 9.96，COMPOSITING 3.11，Dart_InvokeClosure 2.28，PAINT 0.75，xvg.scene.add 0.48，LAYOUT 0.09，xvg.scene.plan 0.07，FINALIZE TREE 0.05，POST_FRAME 0.05 |
+| phase-web-544-360-10-usage / 4 | 36.76 | 36.66 / 0.11 / 0.00 / 0.00 | 2@691×30.16, 2@1517×6.49 | — | — | Dart_InvokeClosure 35.94，COMPOSITING 35.26，Dart_InvokeClosure 0.61，PAINT 0.30，xvg.scene.add 0.08，FINALIZE TREE 0.02，LAYOUT 0.01，xvg.scene.plan 0.01，POST_FRAME 0.01 |
+| phase-web-544-360-10-usage / 5 | 21.70 | 21.70 / 0.00 / 0.00 / 0.00 | 3@1190×16.35, 3@1517×5.36 | 7@2400×21.70 | 4@2400×0.03 | Dart_InvokeClosure 21.22，COMPOSITING 20.73，xvg.scene.add 20.44，Dart_InvokeClosure 0.36，PAINT 0.16，POST_FRAME 0.11，xvg.scene.plan 0.01，FINALIZE TREE 0.01，LAYOUT 0.01 |
+| phase-web-544-360-10-usage / 6 | 35.27 | 35.18 / 0.09 / 0.00 / 0.00 | 3@300×23.63, 3@1517×11.55 | 6@2400×35.27 | 7@2400×2.19 | Dart_InvokeClosure 34.12，POST_FRAME 31.79，COMPOSITING 1.07，Dart_InvokeClosure 0.80，PAINT 0.53，xvg.scene.add 0.22，xvg.scene.plan 0.05，FINALIZE TREE 0.04，LAYOUT 0.03，SvgRasterJob_poll 31.55 |
+| phase-web-544-360-10-usage / 7 | 20.12 | 19.81 / 0.31 / 0.00 / 0.00 | 3@691×15.34, 0@941×3.53, 3@941×0.95 | — | 1@941×0.17 | Dart_InvokeClosure 19.45，COMPOSITING 18.85，Dart_InvokeClosure 0.48，PAINT 0.23，FINALIZE TREE 0.02，POST_FRAME 0.02，LAYOUT 0.01 |
+| phase-web-544-360-10-usage / 10 | 24.59 | 24.52 / 0.07 / 0.00 / 0.00 | 1@300×24.52 | 7@2400×24.59 | 4@2400×0.69 | Dart_InvokeClosure 23.41，COMPOSITING 21.65，Dart_InvokeClosure 0.79，PAINT 0.54，POST_FRAME 0.32，xvg.scene.add 0.22，FINALIZE TREE 0.05，xvg.scene.plan 0.05，LAYOUT 0.03 |
+
+另外，基准每轮主动清缓存并卸载，30 次卸载帧的 UI 段为 27.19–98.44 ms，落在计分窗之外。额外打点抓到 9 次 `FINALIZE TREE` 内同步释放原生源，`xvg.source.dispose` 单独占 68.57–97.97 ms。这是最后一次源引用释放的可复现长段。其对应优化可把解析树析构交给后台 worker，并按卸载窗口单独验收缺口、峰值内存和取消行为。该区域未用于本次装载统计。
+
+### 端口候选对照
+
+Rust 完成时通过 FRB 已有的 Dart 原生端口发一次通知，Dart 在图稿可见且前台时读取一次状态。保持取消、租约和呈现绑核路径。arm64 增加 192 B，原始由 697,816 到 698,008 B，`gzip -9 -n` 由 393,805 到 393,870 B。沿用同一 Perfetto 配置，在两档各交替跑 10 对。
+
+| 样本 | 超 16.6 ms | 超 11.1 ms | 最大 UI 段（ms） | 缺口 | 同步 `poll()` 次数 |
+|---|---:|---:|---:|---:|---:|
+| web-481/104 | 0 → 0 | 2 → 0 | 14.70 → 8.53 | 1 → 2 | 208 → 10 |
+| web-544/360 | 1 → 2 | 2 → 3 | 29.39 → 34.68 | 7 → 3 | 376 → 10 |
+| 合计 | 1 → 2 | 4 → 3 | 29.39 → 34.68 | 8 → 5 | 584 → 20 |
+
+web-544/360 的 34.676 ms 帧有 32.38 ms 在 `COMPOSITING`，没有长 FRB 调用。端口候选降低了轮询次数，长帧与缺口未共同改善，候选已撤回。对照中各 APK 导出的 VF2 对照像素均逐字节一致。候选验证用 profile APK 的原生库、Windows 原生测试与绑定一致性均通过。
+
+### 最终发布版矩阵
+
+最终继续使用 `2806d1a2`。下表是同一发布 APK 已留档的荣耀 60 Hz 全矩阵，沿用自带计量窗。超限列为 CPU 组超过 16.6 / 11.1 ms 的轮数，最大单段和缺口按 CPU / 空转列示。本轮另采集上述原版、VF5 和端口候选的 Perfetto 对照。
+
+| 样本 | 对数 | 超限轮数 | 最大单段（ms） | 缺口 | 首显中位数（ms） |
+|---|---:|---:|---:|---:|---:|
+| web-543/104 | 10 | 0 / 0 | 10.85 / 3.89 | 6 / 0 | 1363.6 |
+| web-543/360 | 10 | 2 / 2 | 23.66 / 3.69 | 3 / 0 | 1530.1 |
+| web-544/104 | 10 | 1 / 1 | 20.57 / 3.83 | 7 / 0 | 1536.6 |
+| web-544/360 | 10 | 2 / 5 | 26.58 / 5.52 | 5 / 0 | 1704.7 |
+| web-481/104 | 10 | 3 / 3 | 26.12 / 4.72 | 4 / 0 | 1069.9 |
+| web-481/360 | 10 | 3 / 5 | 20.58 / 4.90 | 5 / 0 | 1355.1 |
+| 合计 | 60 | 11 / 16 | 26.58 / 5.52 | 30 / 0 | — |
+
+留档六档的 RGBA 差异字节均为 0。卸载重挂记录 1 次取消和 1 次提交。前后台、低内存后仍为同一进程，继续提交纹理。滚回有缓存重投、点击计数为 1，超预算长图走缩小后的 CPU 像素输出。另有一轮补采在计分结束后的空闲检查超时，已重采该档。
+
+撤回候选后重新运行 Rust 测试 128 通过、3 忽略，Flutter 2,131 通过、9 跳过。Windows 使用重编原生 DLL，六个外部 VF2 像素夹具实际执行。Dart format 与 Native/Web FRB 一致性通过，Dart analyze 仅报已有 8 条 `material.dart` 弃用。最终 arm64 697,816 B，`gzip -9 -n` 393,805 B。
+
+原始 trace 压缩归档于 `E:/workspaces/svg-corpus/bench-raw/cpu-raster-spike/traces/honor-formal/`。20 份 XZ trace 及附属数据合计 194,825,696 B，涵盖原版逐帧证据、VF5 配对、内核及源码探针，提供解压后 SHA-256、采集配置及分析脚本。端口候选原始 trace 留在 `rust/target/xvg-validation/honor-formal/`，归档包含其派生数据。对比配置记录过 64 KiB long-trace 覆盖告警，分析核对了计分窗覆盖及帧边界，后续启用显式 flush。荣耀最后恢复常亮为 2，Perfetto 服务恢复为原先停止状态，临时包、配置及设备侧 trace 均已清理。
+
+### 0.4.1 解析源后台回收和 `poll()` 分段探针
+
+解析树在创建时登记到既有 raster worker。最后一个使用者只交还引用并标记一次清扫。多次卸载共用一个标记，清扫排在已排队且可准入的光栅请求后，在共享锁外执行，不计入输出预算。像素租约仍立即归还预算，buffer 最后引用由 worker 处理。位图 LRU 原本就在该 worker 上淘汰。矢量回退场景在异步 FRB 调用内转换、编码并释放 Rust 场景。新 Rust 测试用 4,096 个节点，确认树留存到最后一次释放且完成析构的线程与调用线程不同。
+
+arm64 发布库从 697,816 B 增至 698,888 B（+1,072 B），`gzip -9 -n` 从 393,805 B 增至 394,407 B（+602 B）。发布 APK 和释放探针 APK 内的库分别与所用的 native 构建逐字节比对。
+
+`benchmark/bench_app/tool/prepare_xvg_probe.py` 的 `rust` 模式将原生 crate 复制到 `rust/target/` 下的指定目录，在副本中打点。它的 `poll` 模式给 profile 入口接入 Dart 计数，`release` 模式记录挂载后卸载或解析树 LRU 淘汰的十次实际释放。逐段探针记录 Dart 入口和回包、Rust sync 分发、FRB 解码和加锁、原子状态读取、opaque 引用清理及返回编码。相邻记录包含 `getrusage(RUSAGE_THREAD)` 的用户态、内核态和缺页差值，采样自身的墙钟耗时另记。发布库无探针导出。
+
+Windows 用同一 Flutter 测试按绝对路径分别加载 0.4.0 和 0.4.1 的 release DLL。每个 SVG 预热一次，计量 10 次实际 FFI 句柄释放。两组都在 Dart 调用线程上计时，树实际释放由 Rust 线程测试单独确认。
+
+| 输入 | 调用中位数（ms） | 最大值（ms） | ≥8 ms 次数 |
+|---|---:|---:|---:|
+| web-543 | 15.808 → 0.012 | 29.861 → 0.025 | 10 → 0 |
+| web-544 | 11.999 → 0.011 | 23.274 → 0.016 | 10 → 0 |
+
+本轮 Rust 129 通过、3 忽略，Flutter 2,131 通过、9 跳过。六个可用的外部 VF2 像素用例逐字节通过。Dart format、Native/Web 绑定一致性和 wasm 检查通过，analyze 仅有既有 8 条 `material.dart` 弃用 info。正常版、释放前后对照和逐段计时共四个 Android profile APK 已构建并核对原生库。
+
+#### 荣耀真机结果（2026-12-03）
+
+释放耗时（UI 线程上交还最后引用，每场景 10 次，0.4.0 → 0.4.1）：
+
+| 场景 | 中位数（ms） | 最大值（ms） | ≥8 ms 次数 |
+|---|---:|---:|---:|
+| 挂载→卸载（web-544/360） | 88.36 → 0.24 | 102.22 → 0.32 | 10 → 0 |
+| 解析树 LRU 淘汰（web-543/104） | 91.42 → 0.22 | 103.28 → 0.26 | 10 → 0 |
+
+`poll()` 逐段探针（web-544/360、web-481/104 交替）：≥10 ms 的长调用共捕获 4 次（29.99、12.94、15.55、23.06 ms），全部落在"handles dropped → Rust encoded return"这一段，即 FRB 把 4 个 bool 编码成返回缓冲的小块分配与释放；该段内核态 27.70、11.47、11.44、21.77 ms，缺页 0，其余各段（分发、取 opaque 锁、读原子状态、释放句柄、Dart 解码）均 ≤ 0.15 ms。荣耀 App 进程的堆是 jemalloc（`/proc/<pid>/maps` 只有 `anon:libc_malloc`，没有 `scudo:`）。结论：长调用不是锁竞争或我们的状态逻辑，而是分配器把其他线程（resvg 渲染结束时成批归还的 ≥1 MiB 临时块、解析树析构）留下的脏页，在 UI 线程下一次分配时用 `madvise` 归还。
+
+修法：Android 上光栅工作线程在每次渲染结束、以及清扫掉解析树之后调用 `mallopt(M_PURGE, 0)`（API 28 起生效，更早版本忽略），让后台线程代付这次归还。只在清扫后调用的第一版对照 4 轮后中止（purge 侧仍出现 16.9 ms 长调用）。最终版与无 purge 版交替各 20 轮（同一探针 APK，仅 purge 不同）：
+
+| 指标 | 无 purge | purge |
+|---|---:|---:|
+| ≥10 ms `poll()` | 2 | 0 |
+| 每轮 `poll()` 峰值最大（ms） | 23.2 | 5.9 |
+| 主线程最大单段中位数（ms） | 14.6 | 10.3 |
+| 主线程最大单段 > 16.6 ms 轮数 | 9 | 5 |
+| 配对比较 purge 更好 | — | 15/20（符号检验 p = 0.041） |
+
+两侧仍各有 35–43 ms 的离群轮，长段不在 `poll()` 内，属于框架/系统层，库内无法消除。`mallopt` 在 bionic 里从 API 26 才有，而插件 minSdk 是 21，所以经 `dlsym(RTLD_DEFAULT, "mallopt")` 运行时查找，找不到就跳过；发布库的动态导入里只有 `dlsym`，没有 `mallopt`。arm64 发布库 698,888 → 699,448 B（+560 B），`gzip -9 -n` 394,407 → 393,880 B。最终版在荣耀上复跑交互检查通过（库正常加载、渲染与超大图降采样一致）。
+
+发布版矩阵（purge 版 profile APK——直接链接 `mallopt` 的版本，运行行为与最终 `dlsym` 版相同；原生库与构建产物 SHA-256 一致；6 档各 10 对，对照为只有转圈的空页面）：
+
+| 版本 | 主线程 > 16.6 ms 轮数 | > 11.1 ms 轮数 | 最大单段（ms） | 对照中位数/最大（ms） | `poll()` 峰值最大（ms） |
+|---|---:|---:|---:|---:|---:|
+| 0.4.0（12-02） | 11/60 | 16/60 | 26.6 | 3.4 / 5.5 | 13.9 |
+| 0.4.1（12-03） | 10/60 | 14/60 | 32.9 | 6.5 / 10.3 | 2.2 |
+
+本轮对照组本身的主线程中位数是上一轮的约 2 倍（同机有其他会话在用、ADB 两次重连），两次矩阵只能粗比：超限轮数持平略少，`poll()` 峰值从 13.9 降到 2.2 ms。像素 6 档逐字节一致；生命周期（卸载重挂、前后台、`RUNNING_CRITICAL` 内存压力）同进程完成，交互检查（滚动点击、超大图降采样）通过；设备常亮设置已恢复为 2、临时包已卸载。三星本轮不在线，未做回归。
