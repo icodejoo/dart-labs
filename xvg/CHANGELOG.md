@@ -1,3 +1,8 @@
+## 0.4.1
+
+- Reclaim native SVG trees and raster buffers on the raster worker to keep widget removal and cache eviction responsive.
+- Android: return freed native heap pages on the raster worker after each prerender, so the UI thread no longer pays for the allocator's deferred page release.
+
 ## 0.4.0
 
 - Prerender complex static SVG widgets (at least 100 paths or 15,000 points) on a native Rust worker with resvg, keeping the UI thread free while they load. Android presents them through external textures; other native platforms upload frame-paced 256 KiB strips. SVGs that embed raster images, or whose temporary layers would exceed the native budget, stay on the GPU path. Web is unchanged. Remove GPU path merging and its runtime pixel probe.
