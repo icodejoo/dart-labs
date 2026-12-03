@@ -1,3 +1,7 @@
+## 0.4.2
+
+- On native platforms, encode and stage static SVG sources of 16 KiB or larger in the background, so the UI thread avoids encoding and copying costs that scale with source size.
+
 ## 0.4.1
 
 - Reclaim native SVG trees and raster buffers on the raster worker to keep widget removal and cache eviction responsive.

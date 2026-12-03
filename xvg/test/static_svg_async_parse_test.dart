@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/widgets.dart';
@@ -32,8 +33,17 @@ class _ParseHandler extends BaseHandler {
   /// 异步解析次数。
   int asyncCalls = 0;
 
-  /// 最近一次异步解析结果，用于在测试的真实异步区等待。
-  Future<Object?>? lastAsync;
+  /// 首次异步解析已经提交的信号。
+  Completer<void> _firstDispatch = Completer<void>();
+
+  /// 首次异步解析的真实原生回包。
+  Future<Object?>? _firstReply;
+
+  /// 等待首次异步解析提交并返回它的结果。
+  Future<Object?> get firstAsyncReply async {
+    await _firstDispatch.future;
+    return _firstReply!;
+  }
 
   /// 转发同步调用并计数。
   @override
@@ -49,12 +59,16 @@ class _ParseHandler extends BaseHandler {
   @override
   Future<S> executeNormal<S, E extends Object>(NormalTask<S, E> task) {
     final future = super.executeNormal(task);
-    if (task.constMeta.debugName ==
+    if (task.constMeta.debugName == 'SvgRasterInput_prepare' ||
+        task.constMeta.debugName ==
             'parse_svg_async(dart_style=parseSvgAsync)' ||
         task.constMeta.debugName ==
             'prepare_svg_async(dart_style=prepareSvgAsync)') {
       asyncCalls++;
-      lastAsync = future;
+      if (asyncCalls == 1) {
+        _firstReply = future;
+        _firstDispatch.complete();
+      }
     }
     return future;
   }
@@ -63,7 +77,8 @@ class _ParseHandler extends BaseHandler {
   void reset() {
     syncCalls = 0;
     asyncCalls = 0;
-    lastAsync = null;
+    _firstDispatch = Completer<void>();
+    _firstReply = null;
   }
 }
 
@@ -76,7 +91,7 @@ Widget _mount(Widget svg) => Directionality(
 /// 在真实异步区等待 FRB 回包，再让 FutureBuilder 重建。
 Future<void> _awaitPaint(WidgetTester tester, _ParseHandler handler) async {
   await tester.runAsync(() async {
-    await handler.lastAsync!.timeout(_replyTimeout);
+    await handler.firstAsyncReply.timeout(_replyTimeout);
   });
   await tester.pump();
 }
@@ -120,12 +135,12 @@ void main() {
       expect(painter, findsNothing);
       expect(futureBuilder, findsOneWidget);
       expect(cache.peek(source), isNull);
-      expect(handler.asyncCalls, 1);
       expect(handler.syncCalls, 0);
     });
 
     await _awaitPaint(tester, handler);
     expect(painter, findsOneWidget);
+    expect(handler.asyncCalls, 1);
     await tester.runAsync(() async {
       final info = cache.peek(source)!;
       final image = await info.picture.toImage(1, 1);
@@ -174,16 +189,16 @@ void main() {
         ),
       );
       expect(find.byKey(errorKey), findsNothing);
-      expect(handler.asyncCalls, 1);
       expect(handler.syncCalls, 0);
       await expectLater(
-        handler.lastAsync!.timeout(_replyTimeout),
+        handler.firstAsyncReply.timeout(_replyTimeout),
         throwsA(rustError),
       );
     });
     await tester.pump();
     expect(find.byKey(errorKey), findsOneWidget);
     expect(errors, 1);
+    expect(handler.asyncCalls, 1);
     expect(cache.peek(source), isNull);
     await tester.runAsync(() async {
       await expectLater(
@@ -259,10 +274,11 @@ void main() {
       await tester.runAsync(() async {
         await tester.pumpWidget(_mount(StaticXvg(boundary)));
         expect(painter, findsNothing);
-        expect(handler.asyncCalls, 1);
+        expect(handler.syncCalls, 1);
       });
       await _awaitPaint(tester, handler);
       expect(painter, findsOneWidget);
+      expect(handler.asyncCalls, 1);
 
       await tester.pumpWidget(const SizedBox());
       await tester.pumpWidget(_mount(StaticXvg(boundary)));

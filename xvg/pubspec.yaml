@@ -1,6 +1,6 @@
 name: xvg
 description: "Static and animated SVG rendering for Flutter, with Rust parsing, native CPU prerendering for complex static art, and SMIL animation."
-version: 0.4.1
+version: 0.4.2
 homepage: https://github.com/icodejoo/dart-labs/tree/main/xvg
 repository: https://github.com/icodejoo/dart-labs/tree/main/xvg
 issue_tracker: https://github.com/icodejoo/dart-labs/issues

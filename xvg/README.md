@@ -49,7 +49,7 @@ file paths are unsupported. Large animated documents parse on the main thread.
 
 ```yaml
 dependencies:
-  xvg: ^0.4.1
+  xvg: ^0.4.2
 ```
 
 Start the native (Rust) backend once, before the first `Xvg` widget is
