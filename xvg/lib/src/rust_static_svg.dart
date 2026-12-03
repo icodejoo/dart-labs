@@ -28,10 +28,13 @@ import 'xvg_raster_cache.dart';
 @visibleForTesting
 const staticSvgAsyncParseThreshold = 16 * 1024;
 
-/// Large inputs avoid synchronous UTF-8 encoding and FFI copies on the UI isolate. / 大源避开 UI isolate 上的同步 UTF-8 编码及 FFI 拷贝。
-const _nativeInputStagingThreshold = 512 << 10;
+/// Stage from the async threshold to move encoding and copying off the UI isolate (see “原生暂存门槛 A/B” in `benchmark/cpu_raster_spike.md`). / 从异步门槛起在后台编码和拷贝，见 `benchmark/cpu_raster_spike.md`「原生暂存门槛 A/B」。
+const _nativeInputStagingThreshold = staticSvgAsyncParseThreshold;
 
-/// 测试和基准可覆盖阈值，覆盖值只在原生端生效。
+/// Staging threshold kept while tests override the async threshold, so string-bridge paths stay measurable. / 测试覆盖异步门槛时沿用的暂存门槛，保证字符串桥接路径仍可测量。
+const _overriddenStagingThreshold = 512 << 10;
+
+/// 测试和基准可覆盖原生异步解析门槛，显式覆盖时沿用原暂存门槛以便测量字符串桥接。
 @visibleForTesting
 int? debugStaticSvgAsyncParseThreshold;
 
@@ -89,7 +92,11 @@ final _dashPattern = RegExp('stroke-dasharray', caseSensitive: false);
 
 /// Uses the native staging buffer for large widget and image-provider sources. / 大组件源与 ImageProvider 共用原生暂存输入。
 bool _stagesNativeInput(String source) =>
-    !kIsWeb && source.length >= _nativeInputStagingThreshold;
+    !kIsWeb &&
+    source.length >=
+        (debugStaticSvgAsyncParseThreshold == null
+            ? _nativeInputStagingThreshold
+            : _overriddenStagingThreshold);
 
 /// Web demo 的 wasm 构建不使用共享内存，无法依赖 FRB 的异步 worker。
 bool _shouldParseAsync(String source) =>

@@ -20,7 +20,7 @@
 ### 原生 CPU 预渲染
 
 - Android、iOS、macOS、Windows 和 Linux 的静态 SVG 组件在可见路径数达到 100 或计入曲线控制点与虚线估算的点数达到 15,000 时可交给 `resvg`。CPU 路径复用 usvg 树，支持 resvg 实现的矢量滤镜、嵌套遮罩和裁剪。Web、`SvgImageProvider` 与动画帧继续沿用各自的渲染路径。
-- 原生组件遇到至少 512 Ki 个 UTF-16 码元的源时，在后台 isolate 分块编码 UTF-8，随后由 Rust 直接读取暂存缓冲。UI isolate 只传递句柄和长度。
+- 在原生端，静态 SVG 组件冷加载或 `getOrRenderAsync` 缓存未命中时，至少 16 Ki 个 UTF-16 码元的源在后台 isolate 分块编码为 UTF-8，随后由 Rust 直接读取暂存缓冲。UI isolate 只传递句柄和长度。
 - 含 `<image>` 或引用内嵌栅格资源的文档走 GPU 向量路径，继续支持 PNG、JPEG、GIF 和 WebP。GPU 可按原有规则生成可见分块位图缓存。
 - 原生单线程只栅格化可见视口，按物理像素整数尺寸返回预乘 RGBA。单张输出超过 24 MiB 或 8,192 px 边长限制时等比降低分辨率。作业共用 24 MiB 在途预算，等待可用预算后执行。临时图层估算超过 96 MiB 时异步回退 GPU。组件卸载会取消排队或丢弃在途结果，已就绪的未领取结果在 5 s 后归还预算；组件恢复时按当前尺寸重新提交 CPU 作业。
 - Android 用 SurfaceProducer 外部纹理，每个 Surface 最多 1,536 行。Surface 重建时重新提交仍显示的位图。其他原生平台每帧上传至多一条 256 KiB 条带，按整张位图先到先服务。解析树保留最近 8 项，原生像素缓存最多 32 MiB，回访时可直接提交或上传已有像素。

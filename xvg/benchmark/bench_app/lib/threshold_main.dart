@@ -42,6 +42,12 @@ const _cpuGate = 1;
 const _gpu = 'gpu';
 const _cpu = 'cpu';
 const _control = 'control';
+const _stagingA = 'stagingA';
+const _stagingB = 'stagingB';
+
+/// Default UTF-16 staging thresholds for the two staging arms. / 暂存实验两臂默认使用的 UTF-16 码元门槛。
+const _defaultStagingA = 512 << 10;
+const _defaultStagingB = 16 << 10;
 
 /// Arm orders; the first three are rotations, the rest the mirrored ones. / 臂顺序，前三个为轮换，其余为镜像顺序。
 const _orders = [
@@ -120,6 +126,11 @@ void _setGate(int value) {
   }
 }
 
+/// Reads cumulative widget staging calls, first applying [threshold] when given. / 读取组件冷加载的累计暂存次数，传入 [threshold] 时先设置暂存门槛。
+int _stagingCalls([int? threshold]) =>
+    /* XVG_STAGING_PROBE */
+    throw StateError('Build the staging APK with build.ps1');
+
 /// Loads runtime-only inputs before starting the benchmark. / 在计时开始前读入仅运行时提供的输入。
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -163,7 +174,7 @@ class _Bench extends StatefulWidget {
   State<_Bench> createState() => _BenchState();
 }
 
-/// Runs GPU, CPU and spinner-only arms in rotating order and records each arm. / 按轮换顺序运行 GPU、CPU 和纯转圈三臂并逐臂记录。
+/// Runs two experiment arms and a spinner-only control in rotating order. / 按轮换顺序运行并记录两条实验臂和纯转圈对照臂。
 class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
   /// Spinner phase, updated without requesting layout. / 转圈的绘制相位，更新时不请求布局。
   late final _motion = AnimationController(
@@ -173,6 +184,18 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
 
   /// Frame timings of the active window. / 当前窗口的帧时序。
   final _frames = <FrameTiming>[];
+
+  /// Whether this plan varies the staging threshold. / 确定本轮计划是否切换暂存门槛。
+  late final _stagingMode = switch (widget.plan['mode']) {
+    null || 'gate' => false,
+    'staging' => true,
+    final mode => throw FormatException('Unknown benchmark mode: $mode'),
+  };
+
+  /// UTF-8 size of each source, computed outside scored windows. / 在采样窗口外为每个源计算一次 UTF-8 字节数。
+  late final _sourceBytes = widget.sources.map(
+    (id, source) => MapEntry(id, utf8.encode(source).length),
+  );
 
   /// Identical observation window for every arm. / 每个臂使用的等长观测窗口。
   late final _window = Duration(
@@ -236,6 +259,8 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
   /// Runs every unfinished group, resuming from the saved progress. / 从已保存的进度续跑，运行所有未完成的组。
   Future<void> _run() async {
     try {
+      final firstArm = _stagingMode ? _stagingA : _gpu;
+      final secondArm = _stagingMode ? _stagingB : _cpu;
       final rows = (widget.plan['rows'] as List).cast<Map<String, dynamic>>();
       final triplets = widget.plan['triplets'] as int;
       final runId = widget.plan['runId'];
@@ -257,10 +282,17 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
             if (!done.contains('${row['id']}|${row['dp']}|$group')) group,
         ];
         if (pending.isEmpty) continue;
-        await _trial(row, _gpu);
-        await _trial(row, _cpu);
+        await _trial(row, firstArm);
+        await _trial(row, secondArm);
         for (final group in pending) {
-          final order = _orders[group % _orders.length];
+          final order = [
+            for (final arm in _orders[group % _orders.length])
+              switch (arm) {
+                _gpu => firstArm,
+                _cpu => secondArm,
+                _ => _control,
+              },
+          ];
           final arms = <String, Object?>{};
           for (final arm in order) {
             arms[arm] = await _trial(row, arm);
@@ -282,13 +314,14 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
     }
   }
 
-  /// Walks the SVG box looking for a painted CustomPaint, which is the GPU path's picture. / 在 SVG 盒内查找已绘制的 CustomPaint，即 GPU 路径的图形。
+  /// Finds a GPU picture in the SVG box, including vector fallback under production gates. / 在 SVG 盒内查找 GPU Picture，包括正式分流门槛下的向量回退。
   bool _pictureMounted() {
     var found = false;
     void visit(Element element) {
       if (found) return;
       final object = element.renderObject;
-      if (object is RenderCustomPaint && object.painter != null) {
+      if ((object is RenderCustomPaint && object.painter != null) ||
+          (_stagingMode && element.widget is XvgRasterPaint)) {
         found = true;
         return;
       }
@@ -299,9 +332,9 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
     return found;
   }
 
-  /// Checks once per frame, after it is drawn, whether the GPU picture is on screen. / 每帧绘制完成后检查一次 GPU 图形是否已上屏。
+  /// Checks each drawn frame until the GPU picture or a staging CPU Surface post appears. / 逐帧判断 GPU 图形是否上屏，直到看到图形或 staging 的 CPU Surface 提交。
   void _probe() {
-    if (!_scoring) return;
+    if (!_scoring || (_stagingMode && _postUs != null)) return;
     if (_paintedUs == null && _pictureMounted()) _paintedUs = Timeline.now;
     if (_paintedUs == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _probe());
@@ -320,11 +353,24 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
     Map<String, dynamic> row,
     String arm,
   ) async {
+    final threshold = switch (arm) {
+      _stagingA => widget.plan['stagingABytes'] as int? ?? _defaultStagingA,
+      _stagingB => widget.plan['stagingBBytes'] as int? ?? _defaultStagingB,
+      _ => null,
+    };
+    final sourceBytes = _stagingMode ? _sourceBytes[row['id']]! : null;
+    final sourceCodeUnits = _stagingMode
+        ? widget.sources[row['id']]!.length
+        : null;
     setState(() => _row = null);
     await SchedulerBinding.instance.endOfFrame;
     RustXvgPictureCache.instance.clear();
     trimSvgRasterMemory();
-    _setGate(arm == _cpu ? _cpuGate : _gpuGate);
+    if (!_stagingMode) {
+      _setGate(arm == _cpu ? _cpuGate : _gpuGate);
+    } else if (threshold != null) {
+      _stagingCalls(threshold);
+    }
     await Future<void>.delayed(_reportDelay);
     _frames.clear();
     _ticks.clear();
@@ -335,6 +381,7 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
     _bridgeOver90 = 0;
     final submitted = widget.observer.submitted;
     final polls = widget.observer.polls;
+    final stagingCalls = _stagingMode ? _stagingCalls() : 0;
     widget.observer.pollPeakUs = 0;
     if (!mounted) throw StateError('Benchmark page was unmounted');
     final refresh = View.of(context).display.refreshRate;
@@ -344,7 +391,7 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
       _row = row;
       _showSvg = arm != _control;
     });
-    if (arm == _gpu) {
+    if (arm == _gpu || threshold != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _probe());
     }
     await Future<void>.delayed(_window);
@@ -368,18 +415,27 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
       tickGapMax = math.max(tickGapMax, delta);
       if (delta > step * 1.5) gaps += math.max(1, (delta / step).round() - 1);
     }
-    final display = _displayFrame(window, arm);
     final requests = widget.observer.submitted - submitted;
     final statusReads = widget.observer.polls - polls;
-    final note = switch (arm) {
-      _cpu when requests < 1 || _postUs == null =>
-        'cpu arm: requests=$requests posted=${_postUs != null}',
-      _gpu when requests != 0 || statusReads != 0 || _paintedUs == null =>
-        'gpu arm: requests=$requests polls=$statusReads painted=${_paintedUs != null}',
-      _control when requests != 0 || statusReads != 0 =>
-        'control arm: requests=$requests polls=$statusReads',
+    final actual = switch ((_paintedUs, requests)) {
+      (int(), _) => _gpu,
+      (_, > 0) => _cpu,
       _ => null,
     };
+    final display = _displayFrame(window, threshold == null ? arm : actual);
+    final staged = _stagingMode && _stagingCalls() != stagingCalls;
+    final shouldStage = threshold != null && sourceCodeUnits! >= threshold;
+    final note = staged != shouldStage
+        ? '$arm arm: sourceCodeUnits=$sourceCodeUnits threshold=$threshold staged=$staged'
+        : switch (arm) {
+            _cpu when requests < 1 || _postUs == null =>
+              'cpu arm: requests=$requests posted=${_postUs != null}',
+            _gpu when requests != 0 || statusReads != 0 || _paintedUs == null =>
+              'gpu arm: requests=$requests polls=$statusReads painted=${_paintedUs != null}',
+            _control when requests != 0 || statusReads != 0 =>
+              'control arm: requests=$requests polls=$statusReads',
+            _ => null,
+          };
     if (note != null) {
       File(_assertFile).writeAsStringSync(
         '${row['id']} ${row['dp']} $note\n',
@@ -408,20 +464,26 @@ class _BenchState extends State<_Bench> with SingleTickerProviderStateMixin {
       'firstDisplayUs': display == null
           ? null
           : display.timestampInMicroseconds(FramePhase.rasterFinish) - start,
+      if (_stagingMode) ...{
+        'sourceBytes': sourceBytes,
+        'sourceCodeUnits': sourceCodeUnits,
+        'stagedNativeInput': staged,
+        'actual': actual,
+      },
     };
   }
 
-  /// Picks the frame that first showed the content of [arm], or null when none did. / 选出 [arm] 内容首次上屏的帧，没有则为 null。
-  FrameTiming? _displayFrame(List<FrameTiming> window, String arm) {
+  /// Picks the first-display frame for [route], or null when none. / 选出 [route] 对应的首显帧，没有则为 null。
+  FrameTiming? _displayFrame(List<FrameTiming> window, String? route) {
     int build(FrameTiming frame) =>
         frame.timestampInMicroseconds(FramePhase.buildStart);
-    if (arm == _cpu) {
+    if (route == _cpu) {
       final post = _postUs;
       if (post == null) return null;
       return window.where((frame) => build(frame) >= post).firstOrNull;
     }
     final painted = _paintedUs;
-    if (arm != _gpu || painted == null) return null;
+    if (route != _gpu || painted == null) return null;
     final before = window.where((frame) => build(frame) <= painted).toList();
     if (before.isEmpty) return null;
     return before.reduce((a, b) => build(a) >= build(b) ? a : b);

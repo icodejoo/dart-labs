@@ -10,7 +10,8 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart'
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xvg/src/pixel_snap_layer.dart';
 import 'package:xvg/src/rust/api/raster.dart';
-import 'package:xvg/src/rust_static_svg.dart' show staticSvgAsyncParseThreshold;
+import 'package:xvg/src/rust_static_svg.dart'
+    show debugStaticSvgAsyncParseThreshold, staticSvgAsyncParseThreshold;
 import 'package:xvg/src/xvg_cpu_raster.dart';
 import 'package:xvg/src/xvg_raster_cache.dart';
 import 'package:xvg/xvg.dart';
@@ -329,19 +330,66 @@ void main() {
     },
   );
 
-  test('large direct cache access sends a staged handle and produces a real picture', () async {
-    final source = _art().padRight(513 << 10);
-    final result = await RustXvgPictureCache.instance.getOrRenderAsync(source);
-    expect(result.pathCount, xvgRasterMinPaths);
-    expect(result.contentBounds, const Rect.fromLTWH(0, 0, 100, 100));
-    expect(
-      calls.entries.any((name) => name == 'SvgRasterInput_prepare'),
-      isTrue,
-    );
-    expect(
-      calls.entries.any((name) => name.startsWith('parse_svg_async')),
-      isFalse,
-    );
+  group('native input staging', () {
+    const threshold = 16 << 10;
+    const art =
+        '<svg xmlns="http://www.w3.org/2000/svg" '
+        'width="$_side" height="$_side">'
+        '<rect width="$_side" height="$_side" fill="red"/></svg>';
+    const stagedPrepare = 'SvgRasterInput_prepare';
+    const workerParse = 'parse_svg_async(dart_style=parseSvgAsync)';
+    const lengths = {
+      threshold - 1: 'just below 16 KiB',
+      threshold: 'at 16 KiB',
+    };
+    final cache = RustXvgPictureCache.instance;
+
+    for (final MapEntry(key: length, value: label) in lengths.entries) {
+      final source = art.padRight(length);
+      final stages = length == threshold;
+
+      testWidgets('widget cold load $label', (tester) async {
+        final key = GlobalKey();
+        await tester.runAsync(() async {
+          await tester.pumpWidget(
+            _mount(RepaintBoundary(key: key, child: StaticXvg(source))),
+          );
+          await _awaitSample(tester, key, rasterRedPixel);
+          expect(calls.entries.contains(stagedPrepare), stages);
+          expect(
+            calls.entries,
+            isNot(contains('prepare_svg_async(dart_style=prepareSvgAsync)')),
+          );
+          await tester.pumpWidget(const SizedBox.shrink());
+        });
+      });
+
+      test('getOrRenderAsync $label', () async {
+        final result = await cache.getOrRenderAsync(source);
+        expect(result.size, const Size.square(_side));
+        expect(result.pathCount, 1);
+        expect(calls.entries.contains(stagedPrepare), stages);
+        expect(calls.entries, isNot(contains(workerParse)));
+      });
+    }
+
+    test('async threshold override keeps the string worker path', () async {
+      debugStaticSvgAsyncParseThreshold = 0;
+      addTearDown(() => debugStaticSvgAsyncParseThreshold = null);
+      final result = await cache.getOrRenderAsync(art.padRight(threshold));
+      expect(result.pathCount, 1);
+      expect(calls.entries, contains(workerParse));
+      expect(calls.entries, isNot(contains(stagedPrepare)));
+    });
+
+    test('large direct cache access sends a staged handle and produces a real picture', () async {
+      final source = _art().padRight(513 << 10);
+      final result = await cache.getOrRenderAsync(source);
+      expect(result.pathCount, xvgRasterMinPaths);
+      expect(result.contentBounds, const Rect.fromLTWH(0, 0, 100, 100));
+      expect(calls.entries, contains(stagedPrepare));
+      expect(calls.entries, isNot(contains(workerParse)));
+    });
   });
 
   testWidgets('a short dense dash goes through asynchronous native selection', (
