@@ -25,6 +25,34 @@ extern "C" {
     fn sched_setaffinity(tid: i32, size: usize, mask: *const usize) -> i32;
 }
 
+extern "C" {
+    fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+}
+
+/// Bionic's global symbol scope, whose value depends on pointer width. / Bionic 的全局符号作用域，取值随指针宽度不同。
+const RTLD_DEFAULT: *mut c_void = if cfg!(target_pointer_width = "64") {
+    ptr::null_mut()
+} else {
+    ptr::without_provenance_mut(0xffff_ffff)
+};
+/// Bionic's request to return all freed heap pages now (API 28+, ignored earlier). / Bionic 立即归还全部已释放堆页的参数（API 28 起，更早版本忽略）。
+const M_PURGE: i32 = -101;
+
+/// `mallopt` signature, looked up at runtime because API 21–25 libc lacks it. / `mallopt` 签名；API 21–25 的 libc 没有该符号，故运行时查找。
+type Mallopt = unsafe extern "C" fn(i32, i32) -> i32;
+
+/// Returns freed heap pages on the calling thread instead of a later allocating thread. / 在当前线程归还已释放堆页，避免由之后分配内存的线程代付。
+pub(super) fn purge_freed_heap() {
+    static MALLOPT: OnceLock<Option<Mallopt>> = OnceLock::new();
+    let mallopt = MALLOPT.get_or_init(|| {
+        let symbol = unsafe { dlsym(RTLD_DEFAULT, c"mallopt".as_ptr()) };
+        (!symbol.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, Mallopt>(symbol) })
+    });
+    if let Some(mallopt) = mallopt {
+        unsafe { mallopt(M_PURGE, 0) };
+    }
+}
+
 /// NDK reference owned independently of the Java Surface. / 独立于 Java Surface 持有的 NDK 引用。
 struct Window(ptr::NonNull<c_void>);
 

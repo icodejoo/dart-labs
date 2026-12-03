@@ -1,6 +1,10 @@
 //! Static SVG raster bridge. / 静态 SVG 预渲染桥接。
 
 use super::svg::{prepare_svg, try_scene_from_tree, SvgScene, INPUT_TOO_LARGE, MAX_INPUT_BYTES};
+#[cfg(not(target_family = "wasm"))]
+use crate::raster::RasterTree;
+#[cfg(target_family = "wasm")]
+type RasterTree = usvg::Tree;
 
 /// Owns a writable input buffer until encoding and parsing complete. / 在编码与解析期间持有可写输入缓冲。
 #[flutter_rust_bridge::frb(opaque)]
@@ -80,7 +84,7 @@ pub struct PreparedSvg {
 #[flutter_rust_bridge::frb(opaque)]
 pub struct SvgRasterSource {
     /// The shared parsed tree. / 共享的解析树。
-    pub(crate) tree: std::sync::Arc<usvg::Tree>,
+    pub(crate) tree: std::sync::Arc<RasterTree>,
     /// The intrinsic viewport used to clip the image. / 用于裁剪图像的固有视口。
     pub(crate) viewport: usvg::Size,
     /// Whether filters have only CSS function origins. / 滤镜是否只来自 CSS 函数。
@@ -97,6 +101,9 @@ impl SvgRasterSource {
         Self {
             #[cfg(not(target_family = "wasm"))]
             scratch: crate::raster::scratch::Estimate::from_tree(&tree),
+            #[cfg(not(target_family = "wasm"))]
+            tree: RasterTree::new(tree).into(),
+            #[cfg(target_family = "wasm")]
             tree: tree.into(),
             viewport,
             only_css_filters,
