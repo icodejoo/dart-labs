@@ -1,4 +1,4 @@
-## Unreleased
+## 0.4.2
 
 - On native platforms, encode and stage static SVG sources of 16 KiB or larger in the background, so the UI thread avoids encoding and copying costs that scale with source size.
 

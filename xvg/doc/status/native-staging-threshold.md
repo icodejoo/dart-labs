@@ -2,7 +2,7 @@
 title: 原生暂存输入门槛 A/B（512 KiB → 16 KiB）
 branch: xvg
 owner: jelon
-state: 待提交
+state: 已完成
 updated: 2026-12-03
 ---
 ## 目标
@@ -20,7 +20,7 @@ updated: 2026-12-03
 - 12-03 荣耀全量完成（3 组 × 1.5 s，900 次断言 0 失败，结果 `thresh/results/7NQBB23606003715-staging-full-20261203-164712-*`）：16–512 KiB 段 UI 最大单段 9–46 → 3.4–5.7 ms，>16.6 ms 帧 327 → 0，首显不变；< 16 KiB 与 ≥ 512 KiB 两臂一致。详见 `benchmark/cpu_raster_spike.md`"原生暂存门槛 A/B：荣耀"。
 
 ## 下一步
-- 提交并推送（推送触发 CI / Pages），之后视需要发补丁版本（发布需用户确认）。
+- 已随 0.4.2 发布（12-03，用户确认）；无剩余事项。
 1. ~~测量工具~~（已完成）：在 `threshold_main.dart` 基础上加"暂存门槛 A/B"模式，正式分流门槛不动，A 臂 512 KiB、B 臂 16 KiB、转圈对照；构建副本里把暂存门槛改成可写变量，并断言实际是否走了暂存路径。
 2. ~~两机全量~~（荣耀、三星均完成）（同一批 50 张样本，16 KiB 以下的样本两臂应完全相同，可作内部对照）：UI 最大单段、桥接峰值、tick、丢帧、首显。
 3. ~~改库~~（用户 12-03 同意先改、三星后补；Codex 落地、主会话终审，未提交）：`_nativeInputStagingThreshold = staticSvgAsyncParseThreshold`（16 KiB），`debugStaticSvgAsyncParseThreshold` 被覆盖时暂存沿用 512 KiB（`_overriddenStagingThreshold`），保证基准还能测字符串桥接；新增 5 项单测（`native input staging …`，带 `prebuilt/windows/x64` 实跑），全量 2,136 通过 / 9 跳过；能力清单与 CHANGELOG Unreleased 已改。注意本机 Flutter 为 3.50.1，`.fvmrc` 是 3.47.1。
