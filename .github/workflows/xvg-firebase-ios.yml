@@ -16,10 +16,17 @@ on:
         type: string
         default: integration_test/simple_test.dart
   # Bootstrap on xvg before the workflow is available for manual dispatch.
-  # 手动触发需要工作流先进入默认分支，这里允许在 xvg 分支首跑。
+  # Scoped to files that change the XCTest bundle: each run spends one of the
+  # five daily physical-device runs.
+  # 手动触发需要工作流先进入默认分支，这里允许在 xvg 分支首跑。只盯会改变
+  # XCTest 包的文件：每跑一次消耗每天 5 次真机额度中的一次。
   push:
     branches: [xvg]
-    paths: [.github/workflows/xvg-firebase-ios.yml]
+    paths:
+      - .github/workflows/xvg-firebase-ios.yml
+      - xvg/example/ios/RunnerTests/**
+      - xvg/example/ios/Runner.xcodeproj/project.pbxproj
+      - xvg/example/integration_test/**
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
