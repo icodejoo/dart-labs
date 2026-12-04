@@ -34,6 +34,7 @@ concurrency:
 
 env:
   FLUTTER_VERSION: '3.47.0'
+  XCODE_VERSION: '26.2'
   GOOGLE_CLOUD_PROJECT: dart-labs-testlab
   XCTEST_ZIP: xvg-ios-tests.zip
   RESULTS_ARTIFACT: xvg-firebase-ios-results
@@ -63,6 +64,19 @@ jobs:
             exit 1
           fi
 
+      # Test Lab's iOS devices only list Xcode 26.2 as supported
+      # (`gcloud firebase test ios versions list`); the runner default is newer.
+      # Test Lab 的 iOS 设备只支持 Xcode 26.2，runner 默认版本更新。
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: |
+          xcode="/Applications/Xcode_${XCODE_VERSION}.app"
+          if [ -d "$xcode" ]; then
+            sudo xcode-select -s "$xcode"
+          else
+            echo "::warning::$xcode not installed on this runner; building with $(xcodebuild -version | head -n 1)."
+          fi
+          xcodebuild -version
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -78,11 +92,14 @@ jobs:
           TEST_TARGET: ${{ inputs.test || 'integration_test/simple_test.dart' }}
         run: flutter build ios --config-only --release --no-codesign --target="$TEST_TARGET"
 
-      # CI builds without an Apple signing identity. The first run must verify
-      # that Test Lab accepts and re-signs the unsigned app and XCTest bundle.
+      # CI has no Apple signing identity. Test Lab re-signs with its own
+      # profile, but rejects fully unsigned bundles ("Failed to sign the iOS
+      # application or test bundle"), so every bundle gets an ad-hoc signature,
+      # innermost first.
       #
-      # CI 没有 Apple 签名身份。首跑需验证 Test Lab 能接收未签名的 App 和
-      # XCTest bundle，并用自己的证书重新签名。
+      # CI 没有 Apple 签名身份。Test Lab 会用自己的描述文件重签，但完全未签名的
+      # bundle 会被拒（"Failed to sign the iOS application or test bundle"），
+      # 所以由内向外给每个 bundle 做 ad-hoc 签名。
       - name: Build and package the XCTest bundle
         working-directory: xvg/example/ios
         run: |
@@ -96,6 +113,13 @@ jobs:
             -derivedDataPath "$derived_data" \
             CODE_SIGNING_ALLOWED=NO
           cd "$derived_data/Build/Products"
+          find Release-iphoneos -depth \
+              \( -name '*.framework' -o -name '*.dylib' -o -name '*.xctest' -o -name '*.appex' -o -name '*.app' \) \
+              -print0 \
+            | while IFS= read -r -d '' bundle; do
+                codesign --force --sign - --timestamp=none "$bundle"
+              done
+          codesign --verify --deep --strict --verbose=2 Release-iphoneos/Runner.app
           zip -r --must-match "$RUNNER_TEMP/$XCTEST_ZIP" Release-iphoneos ./*.xctestrun
 
       - name: Authenticate to Google Cloud
@@ -126,6 +150,23 @@ jobs:
             --device "model=$DEVICE_MODEL,version=$DEVICE_VERSION,locale=en_US,orientation=portrait" \
             --timeout 10m \
             --results-dir "$RESULTS_DIR" 2>&1 | tee "$artifact_dir/gcloud.log"
+
+      # gcloud only prints "Test failed to run"; the reason lives in Tool
+      # Results' testIssues (e.g. signing rejections), so surface it here.
+      # gcloud 只打印 "Test failed to run"，原因在 Tool Results 的 testIssues 里
+      # （例如签名被拒），在这里打出来。
+      - name: Show Test Lab test issues
+        if: failure() && steps.test-lab.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          log="$RUNNER_TEMP/$RESULTS_ARTIFACT/gcloud.log"
+          ids=$(sed -nE 's#.*/testlab/histories/([^/]+)/matrices/([0-9]+).*#\1 \2#p' "$log" | tail -n 1)
+          [ -n "$ids" ] || exit 0
+          read -r history execution <<< "$ids"
+          curl -fsS \
+            -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+            "https://toolresults.googleapis.com/toolresults/v1beta3/projects/$GOOGLE_CLOUD_PROJECT/histories/$history/executions/$execution/steps" \
+            | jq -r '.steps[]?.testExecutionStep.testIssues[]? | "::error::Test Lab: \(.errorMessage)"'
 
       - name: Add Firebase console link to the run summary
         if: always()
