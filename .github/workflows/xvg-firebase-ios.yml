@@ -1,0 +1,163 @@
+name: xvg iOS Firebase Test Lab
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Test Lab iOS device model
+        type: string
+        default: iphone16pro
+      version:
+        description: Test Lab iOS version
+        type: string
+        default: '18.3'
+      test:
+        description: Dart test entrypoint relative to xvg/example
+        type: string
+        default: integration_test/simple_test.dart
+  # Bootstrap on xvg before the workflow is available for manual dispatch.
+  # 手动触发需要工作流先进入默认分支，这里允许在 xvg 分支首跑。
+  push:
+    branches: [xvg]
+    paths: [.github/workflows/xvg-firebase-ios.yml]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: '3.47.0'
+  GOOGLE_CLOUD_PROJECT: dart-labs-testlab
+  XCTEST_ZIP: xvg-ios-tests.zip
+  RESULTS_ARTIFACT: xvg-firebase-ios-results
+  RESULTS_DIR: xvg-ios-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  test-ios:
+    name: xvg integration test (iOS device)
+    runs-on: macos-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check prebuilt iOS XCFramework exists
+        run: |
+          xcf=xvg/ios/xvg.xcframework
+          if [ ! -f "$xcf/Info.plist" ] \
+             || [ ! -f "$xcf/ios-arm64/xvg.framework/xvg" ] \
+             || [ ! -f "$xcf/ios-arm64_x86_64-simulator/xvg.framework/xvg" ]; then
+            echo "::error::Missing the prebuilt iOS XCFramework at $xcf. Run the xvg-prebuilt workflow to produce it."
+            exit 1
+          fi
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Example dependencies
+        working-directory: xvg/example
+        run: flutter pub get
+
+      - name: Configure the Dart integration test
+        working-directory: xvg/example
+        env:
+          TEST_TARGET: ${{ inputs.test || 'integration_test/simple_test.dart' }}
+        run: flutter build ios --config-only --release --no-codesign --target="$TEST_TARGET"
+
+      # CI builds without an Apple signing identity. The first run must verify
+      # that Test Lab accepts and re-signs the unsigned app and XCTest bundle.
+      #
+      # CI 没有 Apple 签名身份。首跑需验证 Test Lab 能接收未签名的 App 和
+      # XCTest bundle，并用自己的证书重新签名。
+      - name: Build and package the XCTest bundle
+        working-directory: xvg/example/ios
+        run: |
+          derived_data=../build/ios_integ
+          xcodebuild build-for-testing \
+            -workspace Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$derived_data" \
+            CODE_SIGNING_ALLOWED=NO
+          cd "$derived_data/Build/Products"
+          zip -r --must-match "$RUNNER_TEMP/$XCTEST_ZIP" Release-iphoneos ./*.xctestrun
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/768692145940/locations/global/workloadIdentityPools/github/providers/github
+          service_account: testlab-ci@dart-labs-testlab.iam.gserviceaccount.com
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      # Bash pipefail preserves the test exit code while tee saves the GCS and
+      # Firebase console URLs even when the matrix fails.
+      #
+      # Bash 的 pipefail 会保留测试退出码，tee 会在矩阵失败时也留下 GCS 和
+      # Firebase 控制台链接。
+      - name: Run XCTest on Firebase Test Lab
+        id: test-lab
+        env:
+          DEVICE_MODEL: ${{ inputs.model || 'iphone16pro' }}
+          DEVICE_VERSION: ${{ inputs.version || '18.3' }}
+        run: |
+          artifact_dir="$RUNNER_TEMP/$RESULTS_ARTIFACT"
+          mkdir -p "$artifact_dir"
+          gcloud firebase test ios run \
+            --project "$GOOGLE_CLOUD_PROJECT" \
+            --type xctest \
+            --test "$RUNNER_TEMP/$XCTEST_ZIP" \
+            --device "model=$DEVICE_MODEL,version=$DEVICE_VERSION,locale=en_US,orientation=portrait" \
+            --timeout 10m \
+            --results-dir "$RESULTS_DIR" 2>&1 | tee "$artifact_dir/gcloud.log"
+
+      - name: Add Firebase console link to the run summary
+        if: always()
+        run: |
+          log="$RUNNER_TEMP/$RESULTS_ARTIFACT/gcloud.log"
+          console_url=
+          if [ -f "$log" ]; then
+            console_url=$(sed -nE 's#.*(https://console\.firebase\.google\.com/project/[^][:space:]]+/testlab/[^][:space:]]+).*#\1#p' "$log" | tail -n 1)
+          fi
+          printf '[Firebase Test Lab](%s)\n' \
+            "${console_url:-https://console.firebase.google.com/project/$GOOGLE_CLOUD_PROJECT/testlab}" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      # Read the default bucket URL from gcloud. Download permissions are
+      # independent of the matrix outcome, so collection is best effort.
+      #
+      # 从 gcloud 输出获取默认结果桶。下载权限和测试结果独立，尽力收集即可。
+      - name: Download Test Lab results
+        if: always() && steps.test-lab.outcome != 'skipped'
+        continue-on-error: true
+        run: |
+          artifact_dir="$RUNNER_TEMP/$RESULTS_ARTIFACT"
+          log="$artifact_dir/gcloud.log"
+          if [ ! -f "$log" ]; then
+            exit 0
+          fi
+          results_uri=$(sed -nE 's#.*https://[^/]+/storage/browser/([^][:space:]]+).*#gs://\1#p' "$log" | tail -n 1)
+          if [[ "${results_uri%/}" != gs://*/"$RESULTS_DIR" ]]; then
+            echo "::warning::Could not find the Test Lab results directory in the gcloud output."
+            exit 0
+          fi
+          mkdir -p "$artifact_dir/raw"
+          gcloud storage cp -r "$results_uri" "$artifact_dir/raw/"
+
+      - name: Upload Test Lab results
+        if: always() && steps.test-lab.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.RESULTS_ARTIFACT }}
+          path: |
+            ${{ runner.temp }}/${{ env.RESULTS_ARTIFACT }}/
+            !${{ runner.temp }}/${{ env.RESULTS_ARTIFACT }}/**/${{ env.XCTEST_ZIP }}
