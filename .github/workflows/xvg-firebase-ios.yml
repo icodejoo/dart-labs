@@ -120,7 +120,12 @@ jobs:
                 codesign --force --sign - --timestamp=none "$bundle"
               done
           codesign --verify --deep --strict --verbose=2 Release-iphoneos/Runner.app
-          zip -r --must-match "$RUNNER_TEMP/$XCTEST_ZIP" Release-iphoneos ./*.xctestrun
+          # Ship only what the xctestrun references (the test bundle lives in
+          # Runner.app/PlugIns), not dSYMs, swiftmodules or SPM build leftovers.
+          # 只打包 xctestrun 引用的内容（测试 bundle 在 Runner.app/PlugIns 里），
+          # 不带 dSYM、swiftmodule 和 SPM 编译残留。
+          plutil -p ./*.xctestrun
+          zip -r --must-match "$RUNNER_TEMP/$XCTEST_ZIP" Release-iphoneos/Runner.app ./*.xctestrun
 
       - name: Authenticate to Google Cloud
         uses: google-github-actions/auth@v2
@@ -140,6 +145,11 @@ jobs:
         env:
           DEVICE_MODEL: ${{ inputs.model || 'iphone16pro' }}
           DEVICE_VERSION: ${{ inputs.version || '18.3' }}
+          # Push runs also cover the second device model and the newest iOS
+          # (two of the five daily runs); manual runs test one device.
+          # push 触发时额外覆盖另一款机型和最新 iOS（占每天 5 次中的 2 次）；
+          # 手动触发只测一台。
+          EXTRA_DEVICE: ${{ github.event_name == 'push' && 'model=iphonese3,version=26.3,locale=en_US,orientation=portrait' || '' }}
         run: |
           artifact_dir="$RUNNER_TEMP/$RESULTS_ARTIFACT"
           mkdir -p "$artifact_dir"
@@ -147,7 +157,7 @@ jobs:
             --project "$GOOGLE_CLOUD_PROJECT" \
             --type xctest \
             --test "$RUNNER_TEMP/$XCTEST_ZIP" \
-            --device "model=$DEVICE_MODEL,version=$DEVICE_VERSION,locale=en_US,orientation=portrait" \
+            --device "model=$DEVICE_MODEL,version=$DEVICE_VERSION,locale=en_US,orientation=portrait"             ${EXTRA_DEVICE:+--device "$EXTRA_DEVICE"} \
             --timeout 10m \
             --results-dir "$RESULTS_DIR" 2>&1 | tee "$artifact_dir/gcloud.log"
 
