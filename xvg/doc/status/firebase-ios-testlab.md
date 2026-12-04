@@ -26,8 +26,12 @@ updated: 2026-12-04
 - 12-04 第 2 跑：上传 403，给服务账号加 editor 后重跑。
 - 12-04 第 2 跑重跑：Test Lab 收了包，但 testIssues 报 "Failed to sign the iOS application or test bundle"，说明完全不签名的包不行。改成由内向外 ad-hoc 签名（`codesign --sign -`），并把 Xcode 固定到 26.2（Test Lab 只支持这个版本，runner 默认是 26.6）。workflow 失败时会自动打出 testIssues。这次重跑用掉 12-04 的 1 次真机额度。
 
-## 下一步
-1. 看 ad-hoc 签名那一跑的结果。如果还是签名失败，下一个方向是 xcodebuild 直接 ad-hoc 签（`CODE_SIGN_IDENTITY=-`），或者核对 Test Lab 对 bundle 的要求（比如 bundle id 不能有硬编码引用）。
+- 12-04 第 3 跑（`8995df05`，run 47254486891）和它的重跑：签名错误消失了（本地 `codesign --verify` 通过），但两次都报 testIssues "The provided asset is invalid"，设备端每次都是 3 次 "Infrastructure error occurred"（matrix-2xxrk0htl5mp7、matrix-3awmnc00d79xq）。能稳定复现，不是偶发。到这里同一关已经修了两次，按规矩停手，等用户定方向。
+
+## 下一步（待用户选）
+1. 包里去掉 dSYM 和 swiftmodule，按 Firebase 文档示例改用 Debug 配置编译，再试一次；也可以换 `iphonese3` 试。
+2. 承认免费账号这条路走不通：两次修复共同依赖的前提是"Test Lab 会接受没用 Apple 团队证书签名的包，自己重签"，签名错误消失只说明签名校验这步过了，不能证明设备上真能装上。
+3. 改用 AWS Device Farm（1000 分钟试用，公共设备一律重签）或者买二手 iPhone。
 2. 首跑通过后，看要不要加一两个渲染冒烟用例（比如静态 + 动画各截一帧）。
 
 ## 验证
