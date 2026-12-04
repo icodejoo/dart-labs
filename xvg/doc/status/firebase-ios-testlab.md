@@ -2,7 +2,7 @@
 title: Firebase Test Lab iOS 真机冒烟（CI）
 branch: xvg
 owner: jelon
-state: 进行中
+state: 搁置
 updated: 2026-12-04
 ---
 ## 目标
@@ -30,12 +30,9 @@ updated: 2026-12-04
 
 - 12-04 用户选了"再试一轮"：包里只放 `Runner.app` 和 xctestrun（去掉 dSYM、swiftmodule 和 SPM 残留），日志里打印 xctestrun 方便排查，push 触发时加测 `iphonese3` / 26.3。**没改 Debug**：Flutter 的 Debug 包在 iOS 14 及以上不挂调试器会因为 JIT 起不来，所以保持 Release。这一轮再不过，就放弃 Firebase iOS。
 
-## 下一步（原先给用户的选项）
-1. 包里去掉 dSYM 和 swiftmodule，按 Firebase 文档示例改用 Debug 配置编译，再试一次；也可以换 `iphonese3` 试。
-2. 承认免费账号这条路走不通：两次修复共同依赖的前提是"Test Lab 会接受没用 Apple 团队证书签名的包，自己重签"，签名错误消失只说明签名校验这步过了，不能证明设备上真能装上。
-3. 改用 AWS Device Farm（1000 分钟试用，公共设备一律重签）或者买二手 iPhone。
-2. 首跑通过后，看要不要加一两个渲染冒烟用例（比如静态 + 动画各截一帧）。
+- 12-04 瘦身后那一跑（`dba0e8d2`，run 47262486767，matrix-6iu8on4btblaa）：xctestrun 格式正常（FormatVersion 1，`IsAppHostedTestBundle` 为 true，路径都对得上），但 iPhone 16 Pro / 18.3 和 iPhone SE 3 / 26.3 都报 "The provided asset is invalid"。照事先约定**放弃 Firebase iOS**：workflow 去掉了 push 触发，只保留手动触发；`RunnerTests.m` 留着，以后在本机真机上跑 XCTest 也用得上。
 
-## 验证
-- 手动触发：`gh workflow run xvg-firebase-ios.yml --ref xvg -f model=iphone16pro -f version=18.3`（workflow 要先进 main 才能手动触发，在那之前只能靠 push 触发）。
-- 看结果：`gh run list --workflow xvg-firebase-ios.yml`，Firebase 控制台链接会写进运行摘要。
+## 结论
+- 免费路线下，Test Lab 不接受我们 ad-hoc 签名的 Flutter iOS 测试包。推测它要求包是用 Apple 团队证书签的，再由它重签；这一点没有官方原文能证实。
+- iOS 真机的其他路：AWS Device Farm 试用（1000 分钟，要绑卡）、买二手 iPhone（免费 Apple ID 签，每 7 天重签一次）。等有了付费开发者账号，可以用 development 证书签名后手动触发这个 workflow 再验证一次。
+- 云端资源还在：项目 `dart-labs-testlab`、服务账号、WIF。不产生费用，安卓的 Test Lab 也能用（Robo 已验证通过）。

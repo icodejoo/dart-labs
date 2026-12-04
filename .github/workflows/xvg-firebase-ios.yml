@@ -15,18 +15,13 @@ on:
         description: Dart test entrypoint relative to xvg/example
         type: string
         default: integration_test/simple_test.dart
-  # Bootstrap on xvg before the workflow is available for manual dispatch.
-  # Scoped to files that change the XCTest bundle: each run spends one of the
-  # five daily physical-device runs.
-  # 手动触发需要工作流先进入默认分支，这里允许在 xvg 分支首跑。只盯会改变
-  # XCTest 包的文件：每跑一次消耗每天 5 次真机额度中的一次。
-  push:
-    branches: [xvg]
-    paths:
-      - .github/workflows/xvg-firebase-ios.yml
-      - xvg/example/ios/RunnerTests/**
-      - xvg/example/ios/Runner.xcodeproj/project.pbxproj
-      - xvg/example/integration_test/**
+  # Shelved 2026-12-04: Test Lab rejects our ad-hoc signed bundle ("The
+  # provided asset is invalid" on every device; likely needs an Apple team
+  # signature), so the automatic push trigger is gone.
+  # See xvg/doc/status/firebase-ios-testlab.md.
+  # 2026-12-04 搁置：我们 ad-hoc 签名的包在所有机型上都被 Test Lab 拒收
+  # （"The provided asset is invalid"，推测需要 Apple 团队签名），因此去掉了
+  # push 自动触发。详见 xvg/doc/status/firebase-ios-testlab.md。
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -145,11 +140,6 @@ jobs:
         env:
           DEVICE_MODEL: ${{ inputs.model || 'iphone16pro' }}
           DEVICE_VERSION: ${{ inputs.version || '18.3' }}
-          # Push runs also cover the second device model and the newest iOS
-          # (two of the five daily runs); manual runs test one device.
-          # push 触发时额外覆盖另一款机型和最新 iOS（占每天 5 次中的 2 次）；
-          # 手动触发只测一台。
-          EXTRA_DEVICE: ${{ github.event_name == 'push' && 'model=iphonese3,version=26.3,locale=en_US,orientation=portrait' || '' }}
         run: |
           artifact_dir="$RUNNER_TEMP/$RESULTS_ARTIFACT"
           mkdir -p "$artifact_dir"
@@ -157,7 +147,7 @@ jobs:
             --project "$GOOGLE_CLOUD_PROJECT" \
             --type xctest \
             --test "$RUNNER_TEMP/$XCTEST_ZIP" \
-            --device "model=$DEVICE_MODEL,version=$DEVICE_VERSION,locale=en_US,orientation=portrait"             ${EXTRA_DEVICE:+--device "$EXTRA_DEVICE"} \
+            --device "model=$DEVICE_MODEL,version=$DEVICE_VERSION,locale=en_US,orientation=portrait" \
             --timeout 10m \
             --results-dir "$RESULTS_DIR" 2>&1 | tee "$artifact_dir/gcloud.log"
 
